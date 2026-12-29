@@ -433,6 +433,7 @@ export const fa = {
       section: 'بخش:',
       score: 'امتیاز شباهت:',
       openPdf: 'مشاهده PDF',
+      previewInDocument: 'مشاهده در سند',
       downloading: 'در حال دریافت...',
     },
     validation: {
@@ -441,6 +442,24 @@ export const fa = {
       tooManyCollections: 'حداکثر ۲۰ مجموعه قابل انتخاب است.',
       conversationTitleLength: 'عنوان گفتگو باید بین ۱ تا ۱۰۰ کاراکتر باشد.',
     },
+  },
+  pdfPreview: {
+    title: 'پیش‌نمایش سند',
+    description: 'مطالعه مستقیم صفحه استنادشده در کنار فضای کاری',
+    pageBadge: (page: number) => `صفحه ${formatPersianNumber(page)}`,
+    sectionLabel: 'بخش:',
+    snippetHeading: 'متن استنادشده',
+    snippetShow: 'نمایش متن استنادشده',
+    snippetHide: 'بستن متن استنادشده',
+    openInNewTab: 'باز کردن در تب جدید',
+    downloadPdf: 'دانلود PDF',
+    loading: 'در حال دریافت و آماده‌سازی سند PDF...',
+    previewShort: 'پیش‌نمایش',
+    previewButtonLabel: (fileName: string) => `پیش‌نمایش ${fileName}`,
+    iframeTitle: (fileName: string, page: number | null) =>
+      page !== null
+        ? `پیش‌نمایش ${fileName} - صفحه ${formatPersianNumber(page)}`
+        : `پیش‌نمایش ${fileName}`,
   },
   errors: {
     network: 'خطا در برقراری ارتباط با سرور. لطفاً اتصال و وضعیت سرویس را بررسی کنید.',
