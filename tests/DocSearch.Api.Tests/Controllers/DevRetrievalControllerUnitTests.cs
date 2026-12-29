@@ -78,6 +78,21 @@ public sealed class DevRetrievalControllerUnitTests
     {
         public Task<AnswerResult> AskAsync(AskRequest request, CancellationToken ct)
             => Task.FromResult(result ?? new AnswerResult(null, false, false, [], null));
+
+        public async IAsyncEnumerable<AskStreamEvent> AskStreamAsync(
+            AskRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            var answer = await AskAsync(request, ct).ConfigureAwait(false);
+            yield return new AskStreamDoneEvent(
+                answer.ConversationId,
+                answer.Answer,
+                answer.NotFound,
+                answer.Degraded,
+                answer.Sources,
+                answer.EmbedRetrieveMs,
+                answer.LlmMs);
+        }
     }
 
     [Fact]

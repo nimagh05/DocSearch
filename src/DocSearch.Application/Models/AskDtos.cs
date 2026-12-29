@@ -38,3 +38,20 @@ public sealed record ConversationMessageDto(
     bool NotFound,
     DateTimeOffset CreatedAt,
     IReadOnlyList<SourceCitationDto>? Sources = null);
+
+public sealed record AskStreamMetaDto(
+    Guid? ConversationId,
+    IReadOnlyList<SourceCitationDto> Sources);
+
+public sealed record AskStreamDeltaDto(string Text);
+
+public sealed record AskStreamDoneDto(
+    Guid? ConversationId,
+    string? Answer,
+    bool NotFound,
+    bool Degraded,
+    IReadOnlyList<SourceCitationDto> Sources,
+    long EmbedRetrieveMs,
+    long LlmMs);
+
+public sealed record AskStreamErrorDto(string Code, string Detail);

@@ -1,10 +1,14 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Asp.Versioning;
 using DocSearch.Application.Abstractions;
 using DocSearch.Application.Exceptions;
 using DocSearch.Application.Models;
 using DocSearch.Application.Options;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
@@ -18,6 +22,12 @@ namespace DocSearch.Api.Controllers;
 [EnableRateLimiting("ask")]
 public sealed class AskController : ControllerBase
 {
+    private static readonly JsonSerializerOptions _sseJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private readonly IRagService _ragService;
     private readonly IRetriever _retriever;
     private readonly IAccessService _accessService;
@@ -47,6 +57,83 @@ public sealed class AskController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Ask([FromBody] AskRequestDto? request, CancellationToken ct)
     {
+        var askRequest = ValidateAndBuildAskRequest(request, _currentUser.UserId);
+        var result = await _ragService.AskAsync(askRequest, ct);
+
+        var response = new AskResponse(
+            result.Answer,
+            result.NotFound,
+            result.Degraded,
+            result.ConversationId,
+            ToSourceDtos(result.Sources));
+
+        if (_diagnosticsOptions.Value.ExposeTimings)
+        {
+            Response.Headers["X-Timing-Retrieval-Ms"] = result.EmbedRetrieveMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Response.Headers["X-Timing-Generation-Ms"] = result.LlmMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return Ok(response);
+    }
+
+    [HttpPost("ask/stream")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task AskStream([FromBody] AskRequestDto? request, CancellationToken ct)
+    {
+        var askRequest = ValidateAndBuildAskRequest(request, _currentUser.UserId);
+        await using var enumerator = _ragService.AskStreamAsync(askRequest, ct).GetAsyncEnumerator(ct);
+
+        var streamStarted = false;
+        try
+        {
+            // Advance once before committing SSE headers so 400/401/404/pre-stream errors remain RFC 7807 ProblemDetails
+            if (!await enumerator.MoveNextAsync())
+            {
+                return;
+            }
+
+            HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+            Response.StatusCode = StatusCodes.Status200OK;
+            Response.ContentType = "text/event-stream; charset=utf-8";
+            Response.Headers.CacheControl = "no-cache";
+            Response.Headers["X-Accel-Buffering"] = "no";
+            streamStarted = true;
+
+            await WriteSseEventAsync(enumerator.Current, ct);
+
+            while (await enumerator.MoveNextAsync())
+            {
+                await WriteSseEventAsync(enumerator.Current, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _logger.LogDebug("SSE stream cancelled by client.");
+        }
+        catch (Exception ex) when (streamStarted)
+        {
+            _logger.LogError(ex, "Unexpected error occurred during SSE stream.");
+            if (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await WriteRawSseEventAsync(
+                        "error",
+                        new AskStreamErrorDto("server.error", "An unexpected error occurred while streaming the response."),
+                        ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Client disconnected while sending error frame
+                }
+            }
+        }
+    }
+
+    private static AskRequest ValidateAndBuildAskRequest(AskRequestDto? request, string userId)
+    {
         if (request == null)
         {
             throw new ValidationException("request", "Request body cannot be null.");
@@ -68,16 +155,17 @@ public sealed class AskController : ControllerBase
             throw new ValidationException("topK", "topK must be between 1 and 20.");
         }
 
-        var askRequest = new AskRequest(
-            _currentUser.UserId,
+        return new AskRequest(
+            userId,
             trimmedQuestion,
             request.CollectionIds,
             request.ConversationId,
             request.TopK);
+    }
 
-        var result = await _ragService.AskAsync(askRequest, ct);
-
-        var sources = result.Sources.Select(s => new SourceCitationDto(
+    private static List<SourceCitationDto> ToSourceDtos(IReadOnlyList<SourceCitation> sources)
+    {
+        return sources.Select(s => new SourceCitationDto(
             s.Index,
             s.DocumentId,
             s.FileName,
@@ -85,21 +173,34 @@ public sealed class AskController : ControllerBase
             s.SectionTitle,
             s.Snippet,
             s.Score)).ToList();
+    }
 
-        var response = new AskResponse(
-            result.Answer,
-            result.NotFound,
-            result.Degraded,
-            result.ConversationId,
-            sources);
-
-        if (_diagnosticsOptions.Value.ExposeTimings)
+    private Task WriteSseEventAsync(AskStreamEvent streamEvent, CancellationToken ct)
+    {
+        object payload = streamEvent switch
         {
-            Response.Headers["X-Timing-Retrieval-Ms"] = result.EmbedRetrieveMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            Response.Headers["X-Timing-Generation-Ms"] = result.LlmMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }
+            AskStreamMetaEvent meta => new AskStreamMetaDto(meta.ConversationId, ToSourceDtos(meta.Sources)),
+            AskStreamDeltaEvent delta => new AskStreamDeltaDto(delta.Text),
+            AskStreamDoneEvent done => new AskStreamDoneDto(
+                done.ConversationId,
+                done.Answer,
+                done.NotFound,
+                done.Degraded,
+                ToSourceDtos(done.Sources),
+                done.EmbedRetrieveMs,
+                done.LlmMs),
+            AskStreamErrorEvent error => new AskStreamErrorDto(error.Code, error.Detail),
+            _ => throw new InvalidOperationException($"Unsupported SSE event type: {streamEvent.GetType().Name}")
+        };
 
-        return Ok(response);
+        return WriteRawSseEventAsync(streamEvent.EventType, payload, ct);
+    }
+
+    private async Task WriteRawSseEventAsync(string eventType, object payload, CancellationToken ct)
+    {
+        var json = JsonSerializer.Serialize(payload, _sseJsonOptions);
+        await Response.WriteAsync($"event: {eventType}\ndata: {json}\n\n", Encoding.UTF8, ct);
+        await Response.Body.FlushAsync(ct);
     }
 
     [HttpPost("dev/retrieve")]
