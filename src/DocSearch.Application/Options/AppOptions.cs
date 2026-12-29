@@ -152,6 +152,17 @@ public sealed class RagOptions : IValidatableObject
     [Range(0.0, 2.0)]
     public double Temperature { get; set; } = 0.1;
 
+    [Range(0, 20)]
+    public int MaxHistoryTurns { get; set; } = 4;
+
+    public bool EnableQueryRewrite { get; set; } = true;
+
+    [Range(50, 4000)]
+    public int HistoryMaxCharsPerMessage { get; set; } = 500;
+
+    [Range(1, 30)]
+    public int QueryRewriteTimeoutSeconds { get; set; } = 5;
+
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         if (CandidateK < TopK)
