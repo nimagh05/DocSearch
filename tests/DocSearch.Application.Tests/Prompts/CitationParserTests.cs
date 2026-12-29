@@ -155,4 +155,173 @@ public sealed class CitationParserTests
         // Citation score MUST be VectorScore (0.785), not FusedScore (0.032)
         Assert.Equal(0.785, result.Sources[0].Score);
     }
+
+    [Fact]
+    public void ParseAndValidate_MultiLineMarkdownWithHeadingsTableRuleAndLists_PreservesStructure()
+    {
+        var chunks = CreateSampleChunks(2);
+        var answer = string.Join('\n',
+        [
+            "### خلاصه مقررات [1]",
+            "",
+            "مقدمه کوتاه درباره آیین‌نامه [2] و منبع نامعتبر [99].",
+            "",
+            "| موضوع | وضعیت | مقدار |",
+            "| --- | :---: | ---: |",
+            "| سقف واحد | مجاز [1] | ۲۰ [99] |",
+            "| مشروطی | بررسی [2] | ۱۲ |",
+            "",
+            "---",
+            "",
+            "1. مورد اول [1]",
+            "2. مورد دوم [99]",
+            "   - زیرمورد الف [2]",
+            "     - زیرمورد تودرتو [1]",
+            "   - زیرمورد ب [99]",
+        ]);
+
+        var expected = string.Join('\n',
+        [
+            "### خلاصه مقررات [1]",
+            "",
+            "مقدمه کوتاه درباره آیین‌نامه [2] و منبع نامعتبر.",
+            "",
+            "| موضوع | وضعیت | مقدار |",
+            "| --- | :---: | ---: |",
+            "| سقف واحد | مجاز [1] | ۲۰ |",
+            "| مشروطی | بررسی [2] | ۱۲ |",
+            "",
+            "---",
+            "",
+            "1. مورد اول [1]",
+            "2. مورد دوم",
+            "   - زیرمورد الف [2]",
+            "     - زیرمورد تودرتو [1]",
+            "   - زیرمورد ب",
+        ]);
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.True(result.HasCitations);
+        Assert.Equal(2, result.Sources.Count);
+        Assert.Equal(expected, result.CleanedAnswer);
+    }
+
+    [Fact]
+    public void ParseAndValidate_CrLfAndCrLineEndings_NormalizedToLfWithoutFlattening()
+    {
+        var chunks = CreateSampleChunks(1);
+        var answer = "### عنوان [1]\r\n\r\nسطر اول [99].\rسطر دوم [1]";
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.DoesNotContain("\r", result.CleanedAnswer);
+        Assert.Equal("### عنوان [1]\n\nسطر اول.\nسطر دوم [1]", result.CleanedAnswer);
+    }
+
+    [Fact]
+    public void ParseAndValidate_ExcessiveBlankLines_CollapsedToDoubleNewlineWhilePreservingSingleAndDouble()
+    {
+        var chunks = CreateSampleChunks(1);
+        var answer = "سطر اول [1]\nسطر دوم\n\nپاراگراف دوم\n\n\nپاراگراف سوم\n   \n[99]\n\nپاراگراف چهارم [99].";
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.Equal("سطر اول [1]\nسطر دوم\n\nپاراگراف دوم\n\nپاراگراف سوم\n\nپاراگراف چهارم.", result.CleanedAnswer);
+    }
+
+    [Fact]
+    public void ParseAndValidate_FencedCodeBlocks_PreservesIndentationInternalSpacesAndBlankLines()
+    {
+        var chunks = CreateSampleChunks(1);
+        var answer = string.Join('\n',
+        [
+            "توضیح قبل از کد [1] و [99].",
+            "",
+            "",
+            "```python",
+            "def calc(a,   b):",
+            "    total = a +  b   ",
+            "",
+            "",
+            "    return total .",
+            "```",
+            "",
+            "~~~text",
+            "  ستون۱    ستون۲",
+            "    زیرسطر   : مقدار",
+            "~~~",
+            "",
+            "```نمونه``` [99]  : تمام."
+        ]);
+
+        var expected = string.Join('\n',
+        [
+            "توضیح قبل از کد [1] و.",
+            "",
+            "```python",
+            "def calc(a,   b):",
+            "    total = a +  b   ",
+            "",
+            "",
+            "    return total .",
+            "```",
+            "",
+            "~~~text",
+            "  ستون۱    ستون۲",
+            "    زیرسطر   : مقدار",
+            "~~~",
+            "",
+            "```نمونه```: تمام."
+        ]);
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.True(result.HasCitations);
+        Assert.Equal(expected, result.CleanedAnswer);
+    }
+
+    [Fact]
+    public void ParseAndValidate_PunctuationBeforeOrAfterNewline_DoesNotEatLineBreaks()
+    {
+        var chunks = CreateSampleChunks(1);
+        var answer = "مقدمه [1]\n.\nعنوان [99]\n:\nعبارت\t، ادامه  [99] .";
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.Equal("مقدمه [1]\n.\nعنوان\n:\nعبارت، ادامه.", result.CleanedAnswer);
+    }
+
+    [Fact]
+    public void ParseAndValidate_InvalidCitationsInTableAndNestedList_PreservesRowsAndIndentation()
+    {
+        var chunks = CreateSampleChunks(2);
+        var answer = string.Join('\n',
+        [
+            "| ستون اول | ستون دوم |",
+            "|  ---  |  ---  |",
+            "| مقدار [99] | توضیح [1] |",
+            "",
+            "- مورد اول [99] .",
+            "  - زیرمورد اول [2]   :",
+            "\t- زیرمورد با تب [99] ، پایان"
+        ]);
+
+        var expected = string.Join('\n',
+        [
+            "| ستون اول | ستون دوم |",
+            "| --- | --- |",
+            "| مقدار | توضیح [1] |",
+            "",
+            "- مورد اول.",
+            "  - زیرمورد اول [2]:",
+            "\t- زیرمورد با تب، پایان"
+        ]);
+
+        var result = _parser.ParseAndValidate(answer, chunks);
+
+        Assert.True(result.HasCitations);
+        Assert.Equal(2, result.Sources.Count);
+        Assert.Equal(expected, result.CleanedAnswer);
+    }
 }
