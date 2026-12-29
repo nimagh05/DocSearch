@@ -1,4 +1,4 @@
-import { ExternalLink, FileText } from 'lucide-react';
+import { ExternalLink, FileSearch, FileText } from 'lucide-react';
 import type { SourceCitationDto } from '../../api/types';
 import { Button } from '../../components/ui/Button';
 import { fa } from '../../i18n/fa';
@@ -8,9 +8,9 @@ export interface SourceCardProps {
   source: SourceCitationDto;
   elementId: string;
   isActive: boolean;
-  isDownloading: boolean;
-  onOpenPdf: (source: SourceCitationDto) => void;
-  /** Optional hook point for V2-10 inline PDF preview drawer (#page=N). */
+  isDownloading?: boolean;
+  onOpenPdf?: (source: SourceCitationDto) => void;
+  /** Opens the inline PDF preview drawer (#page=N). */
   onPreviewSource?: (source: SourceCitationDto) => void;
 }
 
@@ -18,7 +18,7 @@ export function SourceCard({
   source,
   elementId,
   isActive,
-  isDownloading,
+  isDownloading = false,
   onOpenPdf,
   onPreviewSource,
 }: SourceCardProps) {
@@ -27,8 +27,14 @@ export function SourceCard({
       onPreviewSource(source);
       return;
     }
-    onOpenPdf(source);
+    onOpenPdf?.(source);
   };
+
+  const actionLabel = isDownloading
+    ? fa.chat.sourceCard.downloading
+    : onPreviewSource
+      ? fa.chat.sourceCard.previewInDocument
+      : fa.chat.sourceCard.openPdf;
 
   return (
     <article
@@ -102,8 +108,13 @@ export function SourceCard({
           onClick={handlePdfAction}
           className="gap-1.5"
         >
-          {!isDownloading && <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
-          <span>{isDownloading ? fa.chat.sourceCard.downloading : fa.chat.sourceCard.openPdf}</span>
+          {!isDownloading &&
+            (onPreviewSource ? (
+              <FileSearch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ))}
+          <span>{actionLabel}</span>
         </Button>
       </div>
     </article>

@@ -135,6 +135,11 @@ export const collectionsApi = {
   },
 };
 
+export interface DownloadFileOptions {
+  inline?: boolean;
+  signal?: AbortSignal;
+}
+
 export const documentsApi = {
   list(
     collectionId: string,
@@ -181,8 +186,17 @@ export const documentsApi = {
     );
   },
 
-  downloadFile(id: string, signal?: AbortSignal): Promise<Blob> {
-    return apiDownloadBlob(`/api/v1/documents/${encodeURIComponent(id)}/file`, signal);
+  downloadFile(
+    id: string,
+    optionsOrSignal?: AbortSignal | DownloadFileOptions,
+  ): Promise<Blob> {
+    const isSignal =
+      typeof AbortSignal !== 'undefined' && optionsOrSignal instanceof AbortSignal;
+    const inline = !isSignal && optionsOrSignal?.inline === true;
+    const signal = isSignal ? optionsOrSignal : optionsOrSignal?.signal;
+    const basePath = `/api/v1/documents/${encodeURIComponent(id)}/file`;
+    const path = inline ? `${basePath}?inline=true` : basePath;
+    return apiDownloadBlob(path, signal);
   },
 
   delete(id: string, signal?: AbortSignal): Promise<void> {
