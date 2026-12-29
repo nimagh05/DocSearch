@@ -1386,6 +1386,579 @@ public sealed class RagServiceTests(PostgresFixture fixture)
         await db.SaveChangesAsync();
         return conv;
     }
+
+    private static async Task<List<AskStreamEvent>> CollectStreamAsync(
+        RagService service,
+        AskRequest request,
+        CancellationToken ct = default)
+    {
+        var events = new List<AskStreamEvent>();
+        await foreach (var ev in service.AskStreamAsync(request, ct))
+        {
+            events.Add(ev);
+        }
+        return events;
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_NormalAnswer_YieldsMetaDeltasAndDoneWithCleanedCitations()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        await db.Users.AddAsync(new ApplicationUser
+        {
+            Id = userId,
+            UserName = $"{userId}@stream.local",
+            Email = $"{userId}@stream.local"
+        });
+        await db.SaveChangesAsync();
+
+        var chunk = new ScoredChunk(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "stream-rules.pdf",
+            3,
+            3,
+            "ماده ۷",
+            "حداکثر واحد مجاز ۲۰ است.",
+            VectorScore: 0.87,
+            FtsScore: 0.3,
+            FusedScore: 0.032);
+
+        var retriever = new StubRetriever(new RetrievalResult([chunk], 0.87, HasFtsHit: true));
+        var streamingChat = new ScriptedStreamingChatClient(
+            (_, _) => StreamSequence("   ", "طبق آیین‌نامه [1] ", "و منبع نامعتبر [99] ", "بیست واحد است."));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var request = new AskRequest(userId, "حداکثر واحد چند تا است؟", [collectionId], ConversationId: null, TopK: 5);
+        var events = await CollectStreamAsync(service, request);
+
+        Assert.True(events.Count >= 5);
+        var meta = Assert.IsType<AskStreamMetaEvent>(events[0]);
+        Assert.NotNull(meta.ConversationId);
+        Assert.Single(meta.Sources);
+        Assert.Equal(0.87, meta.Sources[0].Score); // VectorScore, not FusedScore
+
+        var deltas = events.OfType<AskStreamDeltaEvent>().Select(d => d.Text).ToList();
+        Assert.Equal(["طبق آیین‌نامه [1] ", "و منبع نامعتبر [99] ", "بیست واحد است."], deltas); // Leading whitespace suppressed
+
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.Equal(meta.ConversationId, done.ConversationId);
+        Assert.False(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Equal("طبق آیین‌نامه [1] و منبع نامعتبر بیست واحد است.", done.Answer);
+        Assert.Single(done.Sources);
+        Assert.Equal(1, done.Sources[0].Index);
+        Assert.Equal(0.87, done.Sources[0].Score);
+        Assert.True(done.EmbedRetrieveMs >= 0);
+        Assert.True(done.LlmMs >= 0);
+
+        var savedConv = await db.Conversations
+            .Include(c => c.Messages)
+            .FirstOrDefaultAsync(c => c.Id == done.ConversationId!.Value);
+        Assert.NotNull(savedConv);
+        Assert.Equal(2, savedConv.Messages.Count);
+        Assert.Contains(savedConv.Messages, m => m.Role == MessageRole.User && m.Content == request.Question);
+        Assert.Contains(savedConv.Messages, m => m.Role == MessageRole.Assistant && m.Content == done.Answer);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_ZeroChunks_YieldsDoneNotFoundWithoutMetaOrLlmCall()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        await db.Users.AddAsync(new ApplicationUser
+        {
+            Id = userId,
+            UserName = $"{userId}@stream-zero.local",
+            Email = $"{userId}@stream-zero.local"
+        });
+        await db.SaveChangesAsync();
+
+        var retriever = new StubRetriever(new RetrievalResult([], 0.0, HasFtsHit: false));
+        var mockChat = new CallCountingChatClient("نباید فراخوانی شود");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            mockChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest(userId, "سوال بدون سند؟", [collectionId], null, 5));
+
+        var single = Assert.Single(events);
+        var done = Assert.IsType<AskStreamDoneEvent>(single);
+        Assert.True(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Equal(RagConstants.PersianRefusalSentence, done.Answer);
+        Assert.Empty(done.Sources);
+        Assert.NotNull(done.ConversationId);
+        Assert.Equal(0, mockChat.CallCount);
+
+        var saved = await db.Messages.Where(m => m.ConversationId == done.ConversationId!.Value).ToListAsync();
+        Assert.Equal(2, saved.Count);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_BelowThreshold_YieldsDoneNotFoundWithoutMetaOrLlmCall()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "low.pdf", 1, 1, null, "متن نامرتبط", 0.3, null, 0.3);
+        var retriever = new StubRetriever(new RetrievalResult([chunk], 0.3, HasFtsHit: false));
+        var mockChat = new CallCountingChatClient("نباید فراخوانی شود");
+
+        var opts = Microsoft.Extensions.Options.Options.Create(new RagOptions
+        {
+            TopK = 5,
+            CandidateK = 10,
+            MinSimilarity = 0.55,
+            MaxContextTokens = 4000,
+            PromptVersion = "v1",
+            ReturnSourcesWhenNotFound = true
+        });
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            mockChat,
+            db,
+            opts,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest("user1", "سوال نامرتبط؟", [collectionId], null, 5));
+
+        var single = Assert.Single(events);
+        var done = Assert.IsType<AskStreamDoneEvent>(single);
+        Assert.True(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Equal(RagConstants.PersianRefusalSentence, done.Answer);
+        Assert.Single(done.Sources); // ReturnSourcesWhenNotFound = true
+        Assert.Equal(0, mockChat.CallCount);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_PostStreamModelRefusal_YieldsDoneNotFoundWithCanonicalSentence()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "اطلاعات دیگر", 0.72, null, 0.72);
+        var streamingChat = new ScriptedStreamingChatClient(
+            (_, _) => StreamSequence("در اسناد موجود ", "پاسخی برای این پرسش پیدا نشد [1]."));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.72, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest("user1", "پرسش؟", [collectionId], null, 5));
+
+        Assert.IsType<AskStreamMetaEvent>(events[0]);
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.True(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Equal(RagConstants.PersianRefusalSentence, done.Answer);
+        Assert.Empty(done.Sources);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_AnswerWithoutCitations_FallsBackToAllSources()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 2, 2, "ماده ۲", "متن سند", 0.85, null, 0.85);
+        var streamingChat = new ScriptedStreamingChatClient((_, _) => StreamSequence("پاسخ بدون ارجاع ", "است."));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.85, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest("user1", "پرسش؟", [collectionId], null, 5));
+
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.False(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Single(done.Sources);
+        Assert.Equal("doc.pdf", done.Sources[0].FileName);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_LlmFailsBeforeMeaningfulText_RetriesAndReturnsDegradedDone()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        await db.Users.AddAsync(new ApplicationUser
+        {
+            Id = userId,
+            UserName = $"{userId}@stream-deg.local",
+            Email = $"{userId}@stream-deg.local"
+        });
+        await db.SaveChangesAsync();
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "rules.pdf", 4, 4, null, "ماده ۴", 0.81, null, 0.81);
+        var attempts = 0;
+        var streamingChat = new ScriptedStreamingChatClient(
+            (_, _) =>
+            {
+                attempts++;
+                return ThrowAfterAsync("   ", new HttpRequestException("Simulated upstream failure."));
+            });
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.81, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest(userId, "ماده چهار؟", [collectionId], null, 5));
+
+        Assert.Equal(2, attempts);
+        Assert.IsType<AskStreamMetaEvent>(events[0]);
+        Assert.Empty(events.OfType<AskStreamDeltaEvent>());
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.True(done.Degraded);
+        Assert.False(done.NotFound);
+        Assert.Null(done.Answer);
+        Assert.Single(done.Sources);
+
+        var assistantMsg = await db.Messages
+            .FirstOrDefaultAsync(m => m.ConversationId == done.ConversationId!.Value && m.Role == MessageRole.Assistant);
+        Assert.NotNull(assistantMsg);
+        Assert.True(assistantMsg.Degraded);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_LlmTimesOutBeforeMeaningfulText_ReturnsDegradedDone()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "rules.pdf", 1, 1, null, "متن", 0.82, null, 0.82);
+
+        var shortTimeoutAi = Microsoft.Extensions.Options.Options.Create(new AiOptions
+        {
+            Chat = new AiChatOptions { TimeoutSeconds = 1, Temperature = 0.1, MaxOutputTokens = 800 }
+        });
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.82, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            new FakeChatClient(delayMs: 3000),
+            db,
+            _ragOptions,
+            shortTimeoutAi,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest("user1", "تاخیر استریم؟", [collectionId], null, 5));
+
+        Assert.IsType<AskStreamMetaEvent>(events[0]);
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.True(done.Degraded);
+        Assert.False(done.NotFound);
+        Assert.Null(done.Answer);
+        Assert.Single(done.Sources);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_EmptyOrWhitespaceStream_ReturnsDegradedDone()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "rules.pdf", 1, 1, null, "متن", 0.82, null, 0.82);
+        var streamingChat = new ScriptedStreamingChatClient((_, _) => StreamSequence("", "   ", "\r\n"));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.82, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest("user1", "پاسخ خالی؟", [collectionId], null, 5));
+
+        Assert.IsType<AskStreamMetaEvent>(events[0]);
+        Assert.Empty(events.OfType<AskStreamDeltaEvent>());
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.True(done.Degraded);
+        Assert.Null(done.Answer);
+        Assert.Single(done.Sources);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_LlmFailsAfterMeaningfulText_YieldsErrorEventAndDoesNotPersist()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        await db.Users.AddAsync(new ApplicationUser
+        {
+            Id = userId,
+            UserName = $"{userId}@stream-err.local",
+            Email = $"{userId}@stream-err.local"
+        });
+        await db.SaveChangesAsync();
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "rules.pdf", 2, 2, null, "متن", 0.84, null, 0.84);
+        var attempts = 0;
+        var streamingChat = new ScriptedStreamingChatClient(
+            (_, _) =>
+            {
+                attempts++;
+                return ThrowAfterAsync("بخش اول پاسخ ", new HttpRequestException("Upstream dropped mid-stream."));
+            });
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.84, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var events = await CollectStreamAsync(service, new AskRequest(userId, "سوال قطع شده؟", [collectionId], null, 5));
+
+        Assert.Equal(1, attempts); // Must not retry after emitting text
+        var meta = Assert.IsType<AskStreamMetaEvent>(events[0]);
+        var delta = Assert.IsType<AskStreamDeltaEvent>(events[1]);
+        Assert.Equal("بخش اول پاسخ ", delta.Text);
+        var error = Assert.IsType<AskStreamErrorEvent>(events[^1]);
+        Assert.Equal("llm.stream_interrupted", error.Code);
+        Assert.DoesNotContain(events, e => e is AskStreamDoneEvent);
+
+        // Neither orphan conversation nor partial assistant message may be persisted
+        Assert.False(await db.Conversations.AnyAsync(c => c.Id == meta.ConversationId!.Value));
+        Assert.False(await db.Messages.AnyAsync(m => m.ConversationId == meta.ConversationId!.Value));
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_CallerCancellation_RethrowsOperationCanceledException()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "rules.pdf", 1, 1, null, "متن", 0.80, null, 0.80);
+
+        using var cts = new CancellationTokenSource();
+        var streamingChat = new ScriptedStreamingChatClient(
+            (_, token) => DelayedStreamAsync(cts, token));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.80, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            streamingChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        Guid? metaConvId = null;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var ev in service.AskStreamAsync(new AskRequest(userId, "لغو استریم؟", [collectionId], null, 5), cts.Token))
+            {
+                if (ev is AskStreamMetaEvent meta)
+                {
+                    metaConvId = meta.ConversationId;
+                }
+            }
+        });
+
+        Assert.NotNull(metaConvId);
+        Assert.False(await db.Conversations.AnyAsync(c => c.Id == metaConvId.Value));
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_CrossUserConversationId_ThrowsNotFoundBeforeYielding()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var userA = Guid.NewGuid().ToString();
+        var userB = Guid.NewGuid().ToString();
+
+        var convA = await SeedConversationWithMessagesAsync(
+            db,
+            userA,
+            [(MessageRole.User, "سوال کاربر الف", false)]);
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.8, null, 0.8);
+        var mockChat = new CallCountingChatClient("نباید اجرا شود");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            new StubRetriever(new RetrievalResult([chunk], 0.8, false)),
+            CreatePromptBuilder(),
+            new CitationParser(),
+            mockChat,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        await Assert.ThrowsAsync<DocSearch.Application.Exceptions.NotFoundException>(() =>
+            CollectStreamAsync(service, new AskRequest(userB, "دسترسی غیرمجاز؟", [collectionId], convA.Id, 5)));
+        Assert.Equal(0, mockChat.CallCount);
+    }
+
+    [Fact]
+    public async Task AskStreamAsync_MultiTurnFollowUp_ReusesHistoryRewriteAndPersistsOriginalQuestion()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "حداقل معدل مشروطی کارشناسی چقدر است؟", false),
+                (MessageRole.Assistant, "حداقل معدل مشروطی ۱۲ است [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "grad-rules.pdf",
+            7,
+            7,
+            "ماده ۱۲",
+            "حداقل معدل مشروطی در مقطع کارشناسی ارشد ۱۴ است.",
+            VectorScore: 0.89,
+            FtsScore: null,
+            FusedScore: 0.89);
+
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.89, false));
+        const string rewritten = "حداقل معدل مشروطی در مقطع کارشناسی ارشد چقدر است؟";
+        var recordedStreamPrompts = new List<string>();
+        var chatClient = new ScriptedStreamingChatClient(
+            streamHandler: (messages, _) =>
+            {
+                var userText = messages.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+                recordedStreamPrompts.Add(userText);
+                return StreamSequence("حداقل معدل ارشد ", "۱۴ است [1].");
+            },
+            rewriteHandler: (_, _) => Task.FromResult(rewritten));
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string followUp = "برای ارشد چطور؟";
+        var events = await CollectStreamAsync(service, new AskRequest(userId, followUp, [collectionId], conv.Id, 5));
+
+        Assert.Equal([rewritten], retriever.RecordedQuestions);
+        Assert.Single(recordedStreamPrompts);
+        Assert.Contains("CONVERSATION_HISTORY", recordedStreamPrompts[0]);
+        Assert.Contains("QUESTION: برای ارشد چطور؟", recordedStreamPrompts[0]);
+
+        var meta = Assert.IsType<AskStreamMetaEvent>(events[0]);
+        Assert.Equal(conv.Id, meta.ConversationId);
+        var done = Assert.IsType<AskStreamDoneEvent>(events[^1]);
+        Assert.Equal(conv.Id, done.ConversationId);
+        Assert.False(done.NotFound);
+        Assert.False(done.Degraded);
+        Assert.Equal("حداقل معدل ارشد ۱۴ است [1].", done.Answer);
+
+        var latestUser = await db.Messages
+            .Where(m => m.ConversationId == conv.Id && m.Role == MessageRole.User)
+            .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Id)
+            .FirstAsync();
+        Assert.Equal(followUp, latestUser.Content);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamSequence(params string[] chunks)
+    {
+        foreach (var chunk in chunks)
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(chunk)] };
+        }
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ThrowAfterAsync(string firstChunk, Exception exception)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(firstChunk)] };
+        await Task.Yield();
+        throw exception;
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> DelayedStreamAsync(
+        CancellationTokenSource cts,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("آغاز ")] };
+        cts.Cancel();
+        await Task.Delay(5000, ct);
+    }
 }
 
 public sealed class RagServiceDegradedModeUnitTests
@@ -1609,6 +2182,51 @@ internal sealed class ThrowingChatClient(Exception exception) : IChatClient
         CancellationToken cancellationToken = default)
     {
         throw exception;
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null)
+    {
+        return serviceKey == null && serviceType.IsInstanceOfType(this) ? this : null;
+    }
+
+    public void Dispose()
+    {
+    }
+}
+
+internal sealed class ScriptedStreamingChatClient(
+    Func<IEnumerable<ChatMessage>, CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> streamHandler,
+    Func<string, CancellationToken, Task<string>>? rewriteHandler = null) : IChatClient
+{
+    public ChatClientMetadata Metadata => new(nameof(ScriptedStreamingChatClient));
+
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var userText = messages.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+        if (rewriteHandler is not null && userText.Contains("FOLLOW_UP_QUESTION:", StringComparison.Ordinal))
+        {
+            var rewritten = await rewriteHandler(userText, cancellationToken).ConfigureAwait(false);
+            return new ChatResponse(new ChatMessage(ChatRole.Assistant, rewritten));
+        }
+
+        var sb = new System.Text.StringBuilder();
+        await foreach (var update in streamHandler(messages, cancellationToken).ConfigureAwait(false))
+        {
+            sb.Append(update.Text);
+        }
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, sb.ToString()));
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        return streamHandler(messages, cancellationToken);
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)
