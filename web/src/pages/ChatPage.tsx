@@ -1,12 +1,7 @@
 import { ArrowDown, PanelRightOpen, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  collectionsApi,
-  conversationsApi,
-  documentsApi,
-  triggerPdfAction,
-} from '../api/endpoints';
+import { collectionsApi, conversationsApi } from '../api/endpoints';
 import { ApiError } from '../api/errors';
 import { isAbortError, streamAsk } from '../api/streamClient';
 import type {
@@ -31,6 +26,10 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { ChatComposer } from '../features/chat/ChatComposer';
 import { ChatMessage, type ChatMessageItem } from '../features/chat/ChatMessage';
 import { ChatSidebar } from '../features/chat/ChatSidebar';
+import {
+  PdfPreviewDrawer,
+  type PdfPreviewTarget,
+} from '../features/chat/PdfPreviewDrawer';
 import { StarterPrompts } from '../features/chat/StarterPrompts';
 import { fa } from '../i18n/fa';
 
@@ -53,13 +52,12 @@ export function ChatPage() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [pdfError, setPdfError] = useState<unknown>(null);
 
   const [activeCitation, setActiveCitation] = useState<{
     messageId: string;
     index: number;
   } | null>(null);
-  const [downloadingSourceKey, setDownloadingSourceKey] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [confirmDeleteConv, setConfirmDeleteConv] = useState<ConversationSummaryDto | null>(null);
   const [isDeletingConv, setIsDeletingConv] = useState(false);
@@ -212,8 +210,8 @@ export function ChatPage() {
   const handleSelectConversation = async (conversationId: string) => {
     cancelActiveStream();
     setError(null);
-    setPdfError(null);
     setActiveCitation(null);
+    setPreviewTarget(null);
     setActiveConversationId(conversationId);
     setMessagesLoading(true);
     isNearBottomRef.current = true;
@@ -265,6 +263,7 @@ export function ChatPage() {
         setActiveConversationId(null);
         setMessages([]);
         setActiveCitation(null);
+        setPreviewTarget(null);
       }
       setConfirmDeleteConv(null);
       showToast(fa.chat.conversationDeletedSuccess, 'success');
@@ -281,8 +280,8 @@ export function ChatPage() {
     setActiveConversationId(null);
     setMessages([]);
     setActiveCitation(null);
+    setPreviewTarget(null);
     setError(null);
-    setPdfError(null);
     setValidationError(null);
     setShowJumpToLatest(false);
     isNearBottomRef.current = true;
@@ -339,7 +338,6 @@ export function ChatPage() {
 
     setValidationError(null);
     setError(null);
-    setPdfError(null);
     setActiveCitation(null);
     setIsStreaming(true);
     isNearBottomRef.current = true;
@@ -523,17 +521,15 @@ export function ChatPage() {
     }
   };
 
-  const handleOpenSourcePdf = async (sourceKey: string, source: SourceCitationDto) => {
-    setPdfError(null);
-    setDownloadingSourceKey(sourceKey);
-    try {
-      const blob = await documentsApi.downloadFile(source.documentId);
-      triggerPdfAction(blob, source.fileName, 'open');
-    } catch (err) {
-      setPdfError(err);
-    } finally {
-      setDownloadingSourceKey(null);
-    }
+  const handlePreviewSource = (messageId: string, source: SourceCitationDto) => {
+    setActiveCitation({ messageId, index: source.index });
+    setPreviewTarget({
+      documentId: source.documentId,
+      fileName: source.fileName,
+      page: source.page,
+      sectionTitle: source.sectionTitle,
+      snippet: source.snippet,
+    });
   };
 
   const showSidebarCollectionHint =
@@ -629,19 +625,10 @@ export function ChatPage() {
           </div>
 
           {/* Alerts */}
-          {(error !== null || pdfError !== null) && (
+          {error !== null && (
             <div className="shrink-0 space-y-2 border-b border-border/60 bg-canvas px-4 py-2.5 sm:px-6">
               <div className="mx-auto w-full max-w-3xl space-y-2">
-                {error !== null && (
-                  <ErrorAlert error={error} context="chat" onDismiss={() => setError(null)} />
-                )}
-                {pdfError !== null && (
-                  <ErrorAlert
-                    error={pdfError}
-                    context="document"
-                    onDismiss={() => setPdfError(null)}
-                  />
-                )}
+                <ErrorAlert error={error} context="chat" onDismiss={() => setError(null)} />
               </div>
             </div>
           )}
@@ -691,13 +678,10 @@ export function ChatPage() {
                       activeSourceIndex={
                         activeCitation?.messageId === msg.id ? activeCitation.index : null
                       }
-                      downloadingSourceKey={downloadingSourceKey}
                       isCopied={copiedMessageId === msg.id}
                       onSelectCitation={handleSelectCitation}
                       onCopyAnswer={(item) => void handleCopyAnswer(item)}
-                      onOpenSourcePdf={(sourceKey, source) =>
-                        void handleOpenSourcePdf(sourceKey, source)
-                      }
+                      onPreviewSource={(source) => handlePreviewSource(msg.id, source)}
                     />
                   ))
                 )}
@@ -738,6 +722,15 @@ export function ChatPage() {
           />
         </section>
       </div>
+
+      <PdfPreviewDrawer
+        target={previewTarget}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPreviewTarget(null);
+          }
+        }}
+      />
 
       {confirmDeleteConv && (
         <ConfirmDialog

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Eye,
+  FileSearch,
   FileText,
   RefreshCw,
   Search,
@@ -27,6 +28,7 @@ import {
   SelectValue,
 } from '../../components/ui/Select';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/Tooltip';
 import { fa, formatPersianNumber } from '../../i18n/fa';
 import { cn } from '../../lib/cn';
 import {
@@ -74,6 +76,7 @@ export interface DocumentsTableProps {
   onDismissError: () => void;
   onResumePolling: () => void;
   onSelectDocument: (doc: DocumentResponse) => void;
+  onPreviewDocument?: (doc: DocumentResponse) => void;
   onDownloadDocument: (doc: DocumentResponse, mode: 'open' | 'download') => void;
   onReprocessDocument: (docId: string) => void;
   onRequestDeleteDocument: (doc: DocumentResponse) => void;
@@ -109,6 +112,7 @@ export function DocumentsTable({
   onDismissError,
   onResumePolling,
   onSelectDocument,
+  onPreviewDocument,
   onDownloadDocument,
   onReprocessDocument,
   onRequestDeleteDocument,
@@ -432,6 +436,28 @@ export function DocumentsTable({
 
                       <td className="px-4 py-3 text-start whitespace-nowrap">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {onPreviewDocument &&
+                            (doc.status === 'Ready' || doc.status === 'Uploaded') && (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    aria-label={fa.pdfPreview.previewButtonLabel(doc.fileName)}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      onPreviewDocument(doc);
+                                    }}
+                                  >
+                                    <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>{fa.pdfPreview.previewShort}</TooltipContent>
+                              </Tooltip>
+                            )}
+
                           <Button
                             type="button"
                             variant="secondary"

@@ -11,6 +11,10 @@ import { Badge } from '../components/ui/Badge';
 import { Card } from '../components/ui/Card';
 import { Skeleton } from '../components/ui/Skeleton';
 import { BatchFileDrop } from '../features/collections/BatchFileDrop';
+import {
+  PdfPreviewDrawer,
+  type PdfPreviewTarget,
+} from '../features/chat/PdfPreviewDrawer';
 import { CollectionHeader } from '../features/collections/CollectionHeader';
 import { DOCUMENTS_PAGE_SIZE } from '../features/collections/collectionMeta';
 import { DocumentDetailDrawer } from '../features/collections/DocumentDetailDrawer';
@@ -32,6 +36,7 @@ export function CollectionDetailPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<'documents' | 'members'>('documents');
+  const [previewTarget, setPreviewTarget] = useState<PdfPreviewTarget | null>(null);
 
   const onCollectionDeleted = useCallback(() => {
     navigate('/collections', { replace: true });
@@ -73,6 +78,12 @@ export function CollectionDetailPage() {
         onDismissError={() => data.setDocumentsError(null)}
         onResumePolling={data.resumePolling}
         onSelectDocument={data.openDocumentDrawer}
+        onPreviewDocument={(doc) =>
+          setPreviewTarget({
+            documentId: doc.id,
+            fileName: doc.fileName,
+          })
+        }
         onDownloadDocument={(doc, mode) => void data.handleDownloadPdf(doc, mode)}
         onReprocessDocument={(docId) => void data.handleReprocess(docId)}
         onRequestDeleteDocument={(doc) => data.setConfirmTarget({ kind: 'document', doc })}
@@ -195,6 +206,15 @@ export function CollectionDetailPage() {
         onRequestDelete={(doc) => {
           data.setSelectedDocId(null);
           data.setConfirmTarget({ kind: 'document', doc });
+        }}
+      />
+
+      <PdfPreviewDrawer
+        target={previewTarget}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPreviewTarget(null);
+          }
         }}
       />
 

@@ -33,18 +33,18 @@ export interface ChatMessageItem {
 export interface ChatMessageProps {
   message: ChatMessageItem;
   activeSourceIndex: number | null;
-  downloadingSourceKey: string | null;
+  downloadingSourceKey?: string | null;
   isCopied: boolean;
   onSelectCitation: (messageId: string, sourceIndex: number) => void;
   onCopyAnswer: (message: ChatMessageItem) => void;
-  onOpenSourcePdf: (sourceKey: string, source: SourceCitationDto) => void;
+  onOpenSourcePdf?: (sourceKey: string, source: SourceCitationDto) => void;
   onPreviewSource?: (source: SourceCitationDto) => void;
 }
 
 export function ChatMessage({
   message,
   activeSourceIndex,
-  downloadingSourceKey,
+  downloadingSourceKey = null,
   isCopied,
   onSelectCitation,
   onCopyAnswer,
@@ -226,7 +226,11 @@ export function ChatMessage({
                   elementId={`source-${sourceKey}`}
                   isActive={isActive}
                   isDownloading={downloadingSourceKey === sourceKey}
-                  onOpenPdf={(selectedSource) => onOpenSourcePdf(sourceKey, selectedSource)}
+                  onOpenPdf={
+                    onOpenSourcePdf
+                      ? (selectedSource) => onOpenSourcePdf(sourceKey, selectedSource)
+                      : undefined
+                  }
                   onPreviewSource={onPreviewSource}
                 />
               );
