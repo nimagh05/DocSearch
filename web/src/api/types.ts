@@ -141,6 +141,10 @@ export interface ConversationSummaryDto {
   createdAt: string;
 }
 
+export interface UpdateConversationRequest {
+  title: string;
+}
+
 export interface ConversationMessageDto {
   id: string;
   conversationId: string;
@@ -150,6 +154,30 @@ export interface ConversationMessageDto {
   notFound: boolean;
   createdAt: string;
   sources?: SourceCitationDto[] | null;
+}
+
+export interface AskStreamMetaDto {
+  conversationId: string | null;
+  sources: SourceCitationDto[];
+}
+
+export interface AskStreamDeltaDto {
+  text: string;
+}
+
+export interface AskStreamDoneDto {
+  conversationId: string | null;
+  answer: string | null;
+  notFound: boolean;
+  degraded: boolean;
+  sources: SourceCitationDto[];
+  embedRetrieveMs: number;
+  llmMs: number;
+}
+
+export interface AskStreamErrorDto {
+  code: string;
+  detail: string;
 }
 
 export interface ReindexJobResponse {

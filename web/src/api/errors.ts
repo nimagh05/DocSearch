@@ -240,6 +240,10 @@ export function translateValidationDetail(rawMessage: string): string | null {
     return fa.chat.validation.noCollectionsSelected;
   }
 
+  if (normalized.includes('conversation title') || normalized.includes('title')) {
+    return fa.chat.validation.conversationTitleLength;
+  }
+
   if (normalized.includes('topk')) {
     return 'مقدار تعداد نتایج بازیابی (topK) باید بین ۱ تا ۲۰ باشد.';
   }
@@ -380,6 +384,8 @@ export function getFriendlyErrorMessage(
         : fa.errors.rateLimited;
     case 'server.error':
       return fa.errors.serverError;
+    case 'llm.stream_interrupted':
+      return fa.errors.streamInterrupted;
     default:
       if (error.status === 429) {
         return error.retryAfterSeconds
