@@ -18,7 +18,37 @@ import pytesseract
 app = FastAPI(title="DocSearch Extractor Sidecar", version="1.0.0")
 
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "50"))
-_extraction_lock = threading.Lock()
+# PyMuPDF/MuPDF is not thread-safe, so protect PDF open/read/render/close calls only.
+_pymupdf_lock = threading.Lock()
+# Limit concurrent Tesseract executions independently so OCR never blocks /extract.
+_ocr_semaphore = threading.BoundedSemaphore(1)
+
+
+def _open_validated_pdf(pdf_bytes: bytes) -> pymupdf.Document:
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as ex:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Corrupt or unreadable PDF: {str(ex)}",
+        )
+
+    if doc.needs_pass:
+        doc.close()
+        raise HTTPException(
+            status_code=422,
+            detail="Password-protected or encrypted PDFs are not supported.",
+        )
+
+    if doc.is_closed or doc.page_count < 1:
+        if not doc.is_closed:
+            doc.close()
+        raise HTTPException(
+            status_code=400,
+            detail="PDF has no readable pages or is empty.",
+        )
+
+    return doc
 
 
 class PageExtraction(BaseModel):
@@ -75,29 +105,11 @@ def extract(request: Request, file: UploadFile = File(...)):
             detail="File is not a valid PDF (missing %PDF- header).",
         )
 
-    # 3. Synchronous extraction guarded by lock for PyMuPDF thread safety
-    with _extraction_lock:
+    # 3. Synchronous extraction guarded by lightweight lock for PyMuPDF thread safety
+    pdf_bytes = bytes(buffer)
+    with _pymupdf_lock:
+        doc = _open_validated_pdf(pdf_bytes)
         try:
-            doc = pymupdf.open(stream=bytes(buffer), filetype="pdf")
-        except Exception as ex:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Corrupt or unreadable PDF: {str(ex)}",
-            )
-
-        try:
-            if doc.needs_pass:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Password-protected or encrypted PDFs are not supported.",
-                )
-
-            if doc.is_closed or doc.page_count < 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="PDF has no readable pages or is empty.",
-                )
-
             pages: List[PageExtraction] = []
             for i, page in enumerate(doc):
                 # CRITICAL extraction call: page.get_text("text") directly.
@@ -225,52 +237,41 @@ def ocr(
             detail="File is not a valid PDF (missing %PDF- header).",
         )
 
-    # 3. Synchronous rendering guarded by lock for PyMuPDF thread safety ONLY
-    images_to_ocr: List[tuple[int, Image.Image]] = []
-    with _extraction_lock:
+    # 3. Validate PDF and requested pages under _pymupdf_lock, then release immediately
+    pdf_bytes = bytes(buffer)
+    with _pymupdf_lock:
+        doc = _open_validated_pdf(pdf_bytes)
         try:
-            doc = pymupdf.open(stream=bytes(buffer), filetype="pdf")
-        except Exception as ex:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Corrupt or unreadable PDF: {str(ex)}",
-            )
-
-        try:
-            if doc.needs_pass:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Password-protected or encrypted PDFs are not supported.",
-                )
-
-            if doc.is_closed or doc.page_count < 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="PDF has no readable pages or is empty.",
-                )
-
             page_numbers = parse_page_numbers(pages, doc.page_count)
-
-            for p in page_numbers:
-                page = doc[p - 1]
-                # CRITICAL: alpha=False prevents RGBA crash in Image.frombytes("RGB", ...)
-                pix = page.get_pixmap(dpi=dpi, alpha=False)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                images_to_ocr.append((p, img))
         finally:
             if not doc.is_closed:
                 doc.close()
 
-    # 4. OCR execution OUTSIDE the lock to prevent blocking health checks or extractions
+    # 4. Per-page OCR: acquire _ocr_semaphore first (never inverted with _pymupdf_lock),
+    # hold _pymupdf_lock only while rendering the page, then run Tesseract outside _pymupdf_lock.
     ocr_results: List[PageExtraction] = []
-    for p, img in images_to_ocr:
-        try:
-            text = pytesseract.image_to_string(img, lang=lang, config=f"--psm {psm}")
-        except Exception as ex:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Tesseract OCR failed on page {p}: {str(ex)}",
-            )
+    for p in page_numbers:
+        with _ocr_semaphore:
+            with _pymupdf_lock:
+                doc = _open_validated_pdf(pdf_bytes)
+                try:
+                    page = doc[p - 1]
+                    # CRITICAL: alpha=False prevents RGBA crash in Image.frombytes("RGB", ...)
+                    pix = page.get_pixmap(dpi=dpi, alpha=False)
+                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                finally:
+                    if not doc.is_closed:
+                        doc.close()
+
+            try:
+                text = pytesseract.image_to_string(img, lang=lang, config=f"--psm {psm}")
+            except Exception as ex:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Tesseract OCR failed on page {p}: {str(ex)}",
+                )
+            finally:
+                img.close()
         ocr_results.append(PageExtraction(page=p, text=text))
 
     return ExtractionResponse(pages=ocr_results)
