@@ -180,6 +180,54 @@ export interface AskStreamErrorDto {
   detail: string;
 }
 
+export type ReindexJobStatus = 'Queued' | 'Running' | 'Completed' | 'Failed';
+
 export interface ReindexJobResponse {
   jobId: string;
+}
+
+export interface ReindexJobStatusResponse {
+  status: ReindexJobStatus;
+  totalChunks: number;
+  doneChunks: number;
+  errorMessage: string | null;
+}
+
+export interface ReindexJobSummaryDto {
+  id: string;
+  collectionId: string;
+  collectionName: string;
+  status: ReindexJobStatus;
+  totalChunks: number;
+  doneChunks: number;
+  embeddingModel: string;
+  createdAt: string;
+  finishedAt: string | null;
+  errorMessage: string | null;
+}
+
+export interface AdminStatsResponse {
+  totalUsers: number;
+  totalCollections: number;
+  totalDocuments: number;
+  documentsByStatus: Record<DocumentStatus, number> & Record<string, number>;
+  totalChunks: number;
+  totalConversations: number;
+  activeEmbeddingModel: string;
+  chatProvider: string;
+  ocrMode: string;
+}
+
+export type HealthStatus = 'Healthy' | 'Degraded' | 'Unhealthy';
+
+export interface HealthCheckEntry {
+  name: string;
+  status: HealthStatus;
+  description?: string | null;
+  durationMs: number;
+}
+
+export interface HealthReadyResponse {
+  status: HealthStatus;
+  checks: HealthCheckEntry[];
 }

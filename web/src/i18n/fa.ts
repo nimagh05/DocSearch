@@ -461,6 +461,96 @@ export const fa = {
         ? `پیش‌نمایش ${fileName} - صفحه ${formatPersianNumber(page)}`
         : `پیش‌نمایش ${fileName}`,
   },
+  admin: {
+    pageTitle: 'پنل مدیریت سامانه',
+    pageSubtitle: 'پایش زنده سلامت سرویس‌ها، آمار اسناد و مدیریت بازنمایه‌سازی مجموعه‌ها.',
+    unauthorizedToast: 'شما دسترسی لازم برای مشاهده پنل مدیریت را ندارید.',
+    health: {
+      heading: 'وضعیت سلامت سرویس‌ها',
+      subtitle: 'بررسی زنده اتصال پایگاه داده، سرویس بردارسازی و سرویس جانبی استخراج متن.',
+      checkAgain: 'بررسی مجدد',
+      checking: 'در حال بررسی...',
+      lastChecked: (time: string) => `آخرین بررسی: ${time}`,
+      latencyLabel: (ms: number) => `${ms} ms`,
+      empty: 'گزارش سلامتی از سرور دریافت نشد.',
+      overallLabel: 'وضعیت کلی:',
+      statuses: {
+        Healthy: 'سالم',
+        Degraded: 'کاهش کیفیت',
+        Unhealthy: 'ناسالم / قطع',
+      },
+      checks: {
+        database: {
+          title: 'پایگاه داده',
+          subtitle: 'PostgreSQL + pgvector',
+        },
+        embedding: {
+          title: 'سرویس بردارسازی',
+          subtitle: 'Ollama',
+        },
+        extractor: {
+          title: 'سرویس استخراج متن',
+          subtitle: 'PyMuPDF + OCR',
+        },
+      },
+      unknownCheckSubtitle: 'سرویس سیستمی',
+    },
+    stats: {
+      heading: 'آمار کل سامانه',
+      subtitle: 'نمای لحظه‌ای از کاربران، مجموعه‌ها، اسناد، قطعات متنی و پیکربندی فعال.',
+      totalUsers: 'کاربران',
+      totalCollections: 'مجموعه‌ها',
+      totalDocuments: 'اسناد',
+      totalChunks: 'قطعات متنی',
+      totalConversations: 'گفتگوها',
+      configHeading: 'پیکربندی فعال',
+      embeddingModel: 'مدل بردارسازی',
+      chatProvider: 'ارائه‌دهنده چت',
+      ocrMode: 'حالت OCR',
+      statusCountAria: (label: string, count: number) =>
+        `${label}: ${formatPersianNumber(count)}`,
+    },
+    reindex: {
+      heading: 'مدیریت بازنمایه‌سازی (Reindex)',
+      subtitle: 'شروع بازنمایه‌سازی برداری یک مجموعه و پایش پیشرفت پردازش قطعات متنی.',
+      collectionLabel: 'انتخاب مجموعه',
+      collectionPlaceholder: 'یک مجموعه را انتخاب کنید...',
+      noCollectionsHint: 'هیچ مجموعه‌ای برای بازنمایه‌سازی در دسترس نیست.',
+      startButton: 'شروع بازنمایه',
+      startingButton: 'در حال ثبت...',
+      refreshButton: 'به‌روزرسانی فهرست',
+      pollingNotice: 'در حال پایش خودکار (هر ۲ ثانیه)',
+      confirmTitle: 'شروع بازنمایه‌سازی مجموعه',
+      confirmDescription: (collectionName: string) =>
+        `آیا از بازنمایه‌سازی تمام اسناد مجموعه «${collectionName}» مطمئن هستید؟ این عملیات ممکن است بسته به حجم قطعات متنی چند دقیقه زمان ببرد.`,
+      confirmButton: 'تأیید و شروع',
+      startedToast: (collectionName: string) =>
+        `درخواست بازنمایه‌سازی مجموعه «${collectionName}» در صف قرار گرفت.`,
+      emptyTitle: 'هنوز درخواست بازنمایه‌ای ثبت نشده است',
+      emptyDescription: 'برای بازسازی بردارهای جستجوی یک مجموعه، آن را انتخاب کرده و روی «شروع بازنمایه» کلیک کنید.',
+      chunkProgress: (done: number, total: number, percent: number) =>
+        `${formatPersianNumber(done)} / ${formatPersianNumber(total)} قطعه (${formatPersianNumber(percent)}٪)`,
+      progressAriaLabel: (collectionName: string, done: number, total: number) =>
+        `پیشرفت بازنمایه‌سازی ${collectionName}: ${formatPersianNumber(done)} از ${formatPersianNumber(total)} قطعه`,
+      notFinished: '—',
+      errorToggle: 'مشاهده خطا',
+      statuses: {
+        Queued: 'در صف',
+        Running: 'در حال اجرا',
+        Completed: 'تکمیل‌شده',
+        Failed: 'ناموفق',
+      },
+      columns: {
+        collection: 'مجموعه',
+        status: 'وضعیت',
+        progress: 'پیشرفت قطعات',
+        embeddingModel: 'مدل بردارسازی',
+        createdAt: 'زمان ثبت',
+        finishedAt: 'زمان پایان',
+        error: 'خطا',
+      },
+    },
+  },
   errors: {
     network: 'خطا در برقراری ارتباط با سرور. لطفاً اتصال و وضعیت سرویس را بررسی کنید.',
     unknown: 'خطای غیرمنتظره‌ای رخ داد.',
