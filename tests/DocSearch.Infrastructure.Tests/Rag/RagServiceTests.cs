@@ -2162,6 +2162,31 @@ public sealed class RagServiceDegradedModeUnitTests
 
         Assert.False(RagService.IsDegradedException(unrelated, CancellationToken.None));
     }
+
+    [Theory]
+    [InlineData("خط اول\nخط دوم", "خط اول خط دوم")]
+    [InlineData("  خط اول\r\n\t  خط دوم  ", "خط اول خط دوم")]
+    [InlineData("پرسش\n\nچندخطی\tدرباره آیین نامه", "پرسش چندخطی درباره آیین نامه")]
+    public void BuildConversationTitle_NormalizesWhitespace(string question, string expected)
+    {
+        Assert.Equal(expected, RagService.BuildConversationTitle(question));
+    }
+
+    [Fact]
+    public void BuildConversationTitle_CollapsesWhitespaceBeforeTruncatingTo60Chars()
+    {
+        var question = $"{"الف".PadRight(30, 'ب')}\r\n\t  {"ج".PadRight(45, 'د')}";
+        var title = RagService.BuildConversationTitle(question);
+
+        Assert.DoesNotContain("\n", title);
+        Assert.DoesNotContain("\r", title);
+        Assert.DoesNotContain("\t", title);
+        Assert.DoesNotContain("  ", title);
+        Assert.True(title.Length <= 60);
+        Assert.Equal(title.TrimEnd(), title);
+        Assert.StartsWith("الف", title);
+        Assert.Contains(" ج", title);
+    }
 }
 
 internal sealed class ThrowingChatClient(Exception exception) : IChatClient
