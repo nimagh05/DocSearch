@@ -151,3 +151,7 @@ export interface ConversationMessageDto {
   createdAt: string;
   sources?: SourceCitationDto[] | null;
 }
+
+export interface ReindexJobResponse {
+  jobId: string;
+}

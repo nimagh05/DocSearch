@@ -17,6 +17,7 @@ import type {
   PagedResult,
   RegisterRequest,
   RegisterResponse,
+  ReindexJobResponse,
   UpdateCollectionRequest,
   UpsertMemberRequest,
 } from './types';
@@ -136,7 +137,13 @@ export const collectionsApi = {
 export const documentsApi = {
   list(
     collectionId: string,
-    options: { page?: number; pageSize?: number; status?: DocumentStatus | ''; signal?: AbortSignal } = {},
+    options: {
+      page?: number;
+      pageSize?: number;
+      status?: DocumentStatus | '';
+      q?: string;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<PagedResult<DocumentResponse>> {
     const params = new URLSearchParams({
       page: String(options.page ?? 1),
@@ -144,6 +151,10 @@ export const documentsApi = {
     });
     if (options.status) {
       params.set('status', options.status);
+    }
+    const trimmedQuery = options.q?.trim();
+    if (trimmedQuery) {
+      params.set('q', trimmedQuery);
     }
     return apiRequest<PagedResult<DocumentResponse>>(
       `/api/v1/collections/${encodeURIComponent(collectionId)}/documents?${params.toString()}`,
@@ -221,6 +232,18 @@ export const conversationsApi = {
       method: 'DELETE',
       signal,
     });
+  },
+};
+
+export const adminApi = {
+  reindexCollection(collectionId: string, signal?: AbortSignal): Promise<ReindexJobResponse> {
+    return apiRequest<ReindexJobResponse>(
+      `/api/v1/admin/collections/${encodeURIComponent(collectionId)}/reindex`,
+      {
+        method: 'POST',
+        signal,
+      },
+    );
   },
 };
 
