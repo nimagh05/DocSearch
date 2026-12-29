@@ -4,6 +4,11 @@ import { DocSearchWidgetApp } from './DocSearchWidgetApp';
 import { parseFontBaseUrl } from './widgetClient';
 import widgetCss from './widget.css?inline';
 
+export type WidgetThemeMode = 'light' | 'dark' | 'auto';
+export type WidgetResolvedTheme = 'light' | 'dark';
+
+const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
+
 const OBSERVED_ATTRIBUTES = [
   'api-url',
   'token',
@@ -11,6 +16,8 @@ const OBSERVED_ATTRIBUTES = [
   'widget-title',
   'placeholder',
   'font-base-url',
+  'theme',
+  'stream',
 ] as const;
 
 const UPGRADABLE_PROPERTIES = [
@@ -20,6 +27,8 @@ const UPGRADABLE_PROPERTIES = [
   'widgetTitle',
   'placeholder',
   'fontBaseUrl',
+  'theme',
+  'stream',
 ] as const;
 
 type WidgetPropertyName = (typeof UPGRADABLE_PROPERTIES)[number];
@@ -32,6 +41,29 @@ const VAZIRMATN_WEIGHTS: ReadonlyArray<{ file: string; weight: string }> = [
 ];
 
 const loadedFontBases = new Set<string>();
+
+export function normalizeWidgetTheme(raw: string | null | undefined): WidgetThemeMode {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (normalized === 'light' || normalized === 'dark') {
+    return normalized;
+  }
+  return 'auto';
+}
+
+function getSystemTheme(): WidgetResolvedTheme {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'light';
+  }
+  return window.matchMedia(DARK_MEDIA_QUERY).matches ? 'dark' : 'light';
+}
+
+function parseStreamAttribute(raw: string | null): boolean {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0' || normalized === 'off') {
+    return false;
+  }
+  return true;
+}
 
 function loadVazirmatnFromBase(rawFontBaseUrl: string): void {
   const safeBase = parseFontBaseUrl(rawFontBaseUrl);
@@ -81,6 +113,17 @@ export class DocSearchWidgetElement extends HTMLElement {
   #styleEl: HTMLStyleElement | null = null;
   #token = '';
   #isConnected = false;
+  #systemTheme: WidgetResolvedTheme = 'light';
+  #mediaQuery: MediaQueryList | null = null;
+
+  #onMediaChange = (event: MediaQueryListEvent): void => {
+    const next: WidgetResolvedTheme = event.matches ? 'dark' : 'light';
+    if (this.#systemTheme !== next) {
+      this.#systemTheme = next;
+      this.#syncThemeDataset();
+      this.#render();
+    }
+  };
 
   get token(): string {
     return this.#token;
@@ -147,6 +190,36 @@ export class DocSearchWidgetElement extends HTMLElement {
     this.#syncStringAttribute('font-base-url', next);
   }
 
+  get theme(): WidgetThemeMode {
+    return normalizeWidgetTheme(this.getAttribute('theme'));
+  }
+
+  set theme(value: string) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (!raw) {
+      this.#syncStringAttribute('theme', '');
+      return;
+    }
+    this.#syncStringAttribute('theme', normalizeWidgetTheme(raw));
+  }
+
+  get stream(): boolean {
+    return parseStreamAttribute(this.getAttribute('stream'));
+  }
+
+  set stream(value: boolean | string) {
+    if (typeof value === 'boolean') {
+      this.#syncStringAttribute('stream', value ? '' : 'false');
+      return;
+    }
+    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (normalized === 'false' || normalized === '0' || normalized === 'off') {
+      this.#syncStringAttribute('stream', 'false');
+      return;
+    }
+    this.#syncStringAttribute('stream', '');
+  }
+
   connectedCallback(): void {
     this.#isConnected = true;
 
@@ -178,12 +251,15 @@ export class DocSearchWidgetElement extends HTMLElement {
     }
 
     this.#upgradeAllProperties();
+    this.#syncThemeListener();
+    this.#syncThemeDataset();
     loadVazirmatnFromBase(this.fontBaseUrl);
     this.#render();
   }
 
   disconnectedCallback(): void {
     this.#isConnected = false;
+    this.#detachThemeListener();
     this.#root?.unmount();
     this.#root = null;
   }
@@ -204,7 +280,60 @@ export class DocSearchWidgetElement extends HTMLElement {
       loadVazirmatnFromBase(newValue);
     }
 
+    if (name === 'theme') {
+      if (this.#isConnected) {
+        this.#syncThemeListener();
+      }
+      this.#syncThemeDataset();
+    }
+
     this.#render();
+  }
+
+  #getResolvedTheme(): WidgetResolvedTheme {
+    const mode = this.theme;
+    return mode === 'auto' ? this.#systemTheme : mode;
+  }
+
+  #syncThemeListener(): void {
+    if (this.theme !== 'auto') {
+      this.#detachThemeListener();
+      return;
+    }
+
+    this.#systemTheme = getSystemTheme();
+
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+
+    const nextQuery = window.matchMedia(DARK_MEDIA_QUERY);
+    if (this.#mediaQuery === nextQuery) {
+      return;
+    }
+
+    this.#detachThemeListener();
+    this.#mediaQuery = nextQuery;
+    if (typeof this.#mediaQuery.addEventListener === 'function') {
+      this.#mediaQuery.addEventListener('change', this.#onMediaChange);
+    }
+  }
+
+  #detachThemeListener(): void {
+    if (this.#mediaQuery && typeof this.#mediaQuery.removeEventListener === 'function') {
+      this.#mediaQuery.removeEventListener('change', this.#onMediaChange);
+    }
+    this.#mediaQuery = null;
+  }
+
+  #syncThemeDataset(): void {
+    if (!this.#mountNode) {
+      return;
+    }
+    const mode = this.theme;
+    const resolved = mode === 'auto' ? this.#systemTheme : mode;
+    this.#mountNode.setAttribute('data-theme-mode', mode);
+    this.#mountNode.setAttribute('data-theme', resolved);
   }
 
   #syncStringAttribute(attrName: string, nextValue: string): void {
@@ -243,6 +372,8 @@ export class DocSearchWidgetElement extends HTMLElement {
       this.#root = createRoot(this.#mountNode);
     }
 
+    this.#syncThemeDataset();
+
     this.#root.render(
       <StrictMode>
         <DocSearchWidgetApp
@@ -251,6 +382,9 @@ export class DocSearchWidgetElement extends HTMLElement {
           collectionIds={this.collectionIds}
           widgetTitle={this.widgetTitle}
           placeholder={this.placeholder}
+          theme={this.theme}
+          resolvedTheme={this.#getResolvedTheme()}
+          enableStreaming={this.stream}
         />
       </StrictMode>,
     );

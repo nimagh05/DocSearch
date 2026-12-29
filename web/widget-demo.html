@@ -136,12 +136,75 @@
         border: 1px solid #d6d3d1;
         border-radius: 10px;
         padding: 12px 16px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .stage-banner-copy {
+        flex: 1 1 280px;
+        min-width: 0;
       }
 
       .stage-banner h2 {
         margin: 0 0 4px;
         font-size: 1.05rem;
         color: #1f2937;
+      }
+
+      .stage-banner p {
+        margin: 0;
+      }
+
+      .theme-controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .theme-controls-label {
+        font-size: 0.85rem;
+        font-weight: 700;
+        color: #374151;
+      }
+
+      .theme-btn-group {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .theme-btn {
+        background: #f3f4f6;
+        color: #1f2937;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        padding: 6px 12px;
+        font-size: 0.85rem;
+        font-weight: 600;
+      }
+
+      .theme-btn:hover {
+        background: #e5e7eb;
+      }
+
+      .theme-btn[aria-pressed='true'] {
+        background: #1d4ed8;
+        color: #ffffff;
+        border-color: #1d4ed8;
+      }
+
+      .theme-state-badge {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.78rem;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: #f1f5f9;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
       }
 
       .ltr-input {
@@ -155,7 +218,7 @@
       <h1>پرتال آزمایشی وبسایت دانشگاه</h1>
       <p>
         صفحه میزبان با استایل‌های متعارض (Georgia، دکمه‌های زرشکی، کادرهای زرد) برای نمایش ایزوله‌سازی
-        <bdi dir="ltr">Shadow DOM</bdi> و تست فراخوانی <bdi dir="ltr">Cross-Origin CORS</bdi>
+        <bdi dir="ltr">Shadow DOM</bdi>، تغییر پوسته و تست فراخوانی <bdi dir="ltr">Cross-Origin CORS</bdi>
       </p>
     </header>
 
@@ -226,16 +289,35 @@
 
       <section class="widget-stage">
         <div class="stage-banner">
-          <h2>ناحیه تعبیه ویجت (<bdi dir="ltr">&lt;docsearch-widget&gt;</bdi>)</h2>
-          <p>
-            با وجود قواعد تهاجمی میزبان روی <code>button</code> و <code>*</code>، ویجت زیر ظاهر رسمی
-            و راست‌به‌چپ خود را حفظ می‌کند.
-          </p>
+          <div class="stage-banner-copy">
+            <h2>ناحیه تعبیه ویجت (<bdi dir="ltr">&lt;docsearch-widget&gt;</bdi>)</h2>
+            <p>
+              با وجود قواعد تهاجمی میزبان روی <code>button</code> و <code>*</code>، ویجت زیر ظاهر رسمی
+              نسخه ۲ و راست‌به‌چپ خود را حفظ می‌کند.
+            </p>
+          </div>
+
+          <div class="theme-controls" role="group" aria-label="تغییر پوسته ویجت">
+            <span class="theme-controls-label">پوسته ویجت:</span>
+            <div class="theme-btn-group">
+              <button type="button" class="theme-btn" data-widget-theme="light" aria-pressed="false">
+                روشن
+              </button>
+              <button type="button" class="theme-btn" data-widget-theme="dark" aria-pressed="false">
+                تاریک
+              </button>
+              <button type="button" class="theme-btn" data-widget-theme="auto" aria-pressed="true">
+                خودکار
+              </button>
+            </div>
+            <span id="theme-state-badge" class="theme-state-badge" dir="ltr">theme="auto"</span>
+          </div>
         </div>
 
         <docsearch-widget
           id="demo-widget"
           api-url="http://localhost:5000"
+          theme="auto"
           widget-title="پرسش از آیین‌نامه‌های دانشگاه"
           placeholder="پرسش خود را درباره مفاد آیین‌نامه‌ها بنویسید..."
         ></docsearch-widget>
@@ -256,12 +338,32 @@
         const passwordInput = document.getElementById('login-password');
         const loginBtn = document.getElementById('demo-login-btn');
         const statusEl = document.getElementById('host-status');
+        const themeButtons = document.querySelectorAll('[data-widget-theme]');
+        const themeStateBadge = document.getElementById('theme-state-badge');
 
         if (!customElements.get('docsearch-widget')) {
           statusEl.textContent =
             'فایل dist-widget/docsearch-widget.js بارگذاری نشد. ابتدا دستور npm run build:widget را اجرا کنید.';
           return;
         }
+
+        function setWidgetTheme(mode) {
+          const normalized = mode === 'light' || mode === 'dark' ? mode : 'auto';
+          widget.theme = normalized;
+          themeStateBadge.textContent = 'theme="' + normalized + '"';
+          themeButtons.forEach(function (btn) {
+            const isActive = btn.getAttribute('data-widget-theme') === normalized;
+            btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+          });
+        }
+
+        themeButtons.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            setWidgetTheme(btn.getAttribute('data-widget-theme'));
+          });
+        });
+
+        setWidgetTheme(widget.getAttribute('theme') || 'auto');
 
         function applyConfig() {
           widget.apiUrl = apiInput.value.trim();
