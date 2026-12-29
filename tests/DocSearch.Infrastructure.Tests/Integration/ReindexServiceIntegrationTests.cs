@@ -474,6 +474,89 @@ public sealed class ReindexServiceIntegrationTests(PostgresFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task ListJobsAsync_Orders_By_CreatedAt_Desc_Then_Id_Desc_And_Clamps_Pagination()
+    {
+        await using var db = fixture.CreateDbContext();
+        var user = await CreateTestUserAsync(db);
+        var collectionA = await CreateTestCollectionAsync(db, user.Id);
+        var collectionB = await CreateTestCollectionAsync(db, user.Id);
+
+        var sharedTime = DateTimeOffset.UtcNow.AddYears(1);
+        var olderTime = sharedTime.AddMinutes(-5);
+        var lowId = new Guid("00000000-0000-7000-8000-000000000001");
+        var highId = new Guid("00000000-0000-7000-8000-000000000002");
+        var olderJobId = Guid.CreateVersion7();
+
+        var olderJob = new ReindexJob
+        {
+            Id = olderJobId,
+            CollectionId = collectionA.Id,
+            Status = ReindexJobStatus.Failed,
+            TotalChunks = 5,
+            DoneChunks = 2,
+            EmbeddingModel = "old-model",
+            ErrorMessage = "Embedding provider unavailable.",
+            CreatedAt = olderTime,
+            FinishedAt = olderTime.AddSeconds(10)
+        };
+        var tieLowJob = new ReindexJob
+        {
+            Id = lowId,
+            CollectionId = collectionA.Id,
+            Status = ReindexJobStatus.Completed,
+            TotalChunks = 4,
+            DoneChunks = 4,
+            EmbeddingModel = "new-model",
+            CreatedAt = sharedTime,
+            FinishedAt = sharedTime.AddSeconds(5)
+        };
+        var tieHighJob = new ReindexJob
+        {
+            Id = highId,
+            CollectionId = collectionB.Id,
+            Status = ReindexJobStatus.Completed,
+            TotalChunks = 3,
+            DoneChunks = 3,
+            EmbeddingModel = "new-model",
+            CreatedAt = sharedTime,
+            FinishedAt = sharedTime.AddSeconds(3)
+        };
+
+        await db.ReindexJobs.AddRangeAsync(olderJob, tieLowJob, tieHighJob);
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var service = CreateReindexService(
+                db,
+                new CountingPassageEmbedder(),
+                Microsoft.Extensions.Options.Options.Create(new AiOptions()));
+
+            var clamped = await service.ListJobsAsync(page: 0, pageSize: 500, CancellationToken.None);
+            Assert.Equal(1, clamped.Page);
+            Assert.Equal(100, clamped.PageSize);
+            Assert.True(clamped.Total >= 3);
+            Assert.Equal(highId, clamped.Items[0].Id);
+            Assert.Equal(collectionB.Name, clamped.Items[0].CollectionName);
+            Assert.Equal(lowId, clamped.Items[1].Id);
+            Assert.Equal(collectionA.Name, clamped.Items[1].CollectionName);
+            Assert.Equal(olderJobId, clamped.Items[2].Id);
+            Assert.Equal("Failed", clamped.Items[2].Status);
+            Assert.Equal("Embedding provider unavailable.", clamped.Items[2].ErrorMessage);
+
+            var secondPage = await service.ListJobsAsync(page: 2, pageSize: 2, CancellationToken.None);
+            Assert.Equal(2, secondPage.Page);
+            Assert.Equal(2, secondPage.PageSize);
+            Assert.Equal(olderJobId, secondPage.Items[0].Id);
+        }
+        finally
+        {
+            await db.Collections.Where(c => c.Id == collectionA.Id || c.Id == collectionB.Id).ExecuteDeleteAsync();
+            await db.Users.Where(u => u.Id == user.Id).ExecuteDeleteAsync();
+        }
+    }
+
     private static ReindexService CreateReindexService(
         AppDbContext db,
         IPassageEmbedder embedder,
