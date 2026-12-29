@@ -2,10 +2,12 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastProvider } from './components/Toast';
+import { TooltipProvider } from './components/ui/Tooltip';
 import { ChatPage } from './pages/ChatPage';
 import { CollectionDetailPage } from './pages/CollectionDetailPage';
 import { CollectionsPage } from './pages/CollectionsPage';
 import { LoginPage } from './pages/LoginPage';
+import { ThemeProvider } from './theme/ThemeContext';
 
 export function AppRoutes() {
   return (
@@ -42,12 +44,16 @@ export function AppRoutes() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <ToastProvider>
-        <BrowserRouter>
-          <AppRoutes />
-        </BrowserRouter>
-      </ToastProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <TooltipProvider delayDuration={300}>
+        <AuthProvider>
+          <ToastProvider>
+            <BrowserRouter>
+              <AppRoutes />
+            </BrowserRouter>
+          </ToastProvider>
+        </AuthProvider>
+      </TooltipProvider>
+    </ThemeProvider>
   );
 }

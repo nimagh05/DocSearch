@@ -1,0 +1,50 @@
+@layer theme, base, legacy, components, utilities;
+@import 'tailwindcss';
+@import './fonts.css';
+@import './tokens.css';
+@import './global.css' layer(legacy);
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-fg: var(--text-primary);
+  --color-muted: var(--text-muted);
+  --color-border: var(--border-default);
+  --color-brand: var(--brand-primary);
+  --color-brand-accent: var(--brand-accent);
+  --color-danger: var(--status-danger);
+  --color-warning: var(--status-warning);
+
+  --font-sans: 'Vazirmatn', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Temporary coexistence shims for legacy global.css (removed in V2-11) */
+@layer legacy {
+  p {
+    margin-block: 1em;
+  }
+
+  ul {
+    list-style-type: disc;
+  }
+
+  .dark .app-header {
+    background: rgba(17, 24, 39, 0.92);
+  }
+
+  .dark .alert-trace-badge {
+    background: rgba(15, 23, 42, 0.72);
+  }
+
+  .dark .doc-row-error-hint:hover {
+    background: rgba(220, 38, 38, 0.28);
+  }
+
+  .dark .doc-error-technical-text {
+    background: rgba(15, 23, 42, 0.72);
+  }
+}
