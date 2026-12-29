@@ -1,5 +1,8 @@
-import { apiDownloadBlob, apiRequest, apiUploadFile } from './client';
+import { apiDownloadBlob, apiRequest, apiUploadFile, buildApiUrl } from './client';
+import { ApiError, parseProblemDetailsPayload } from './errors';
+import { fa } from '../i18n/fa';
 import type {
+  AdminStatsResponse,
   AskRequestDto,
   AskResponse,
   CollectionDto,
@@ -11,6 +14,8 @@ import type {
   DocumentDetailResponse,
   DocumentResponse,
   DocumentStatus,
+  HealthReadyResponse,
+  HealthStatus,
   LoginRequest,
   LoginResponse,
   PagedCollectionsResponse,
@@ -18,6 +23,8 @@ import type {
   RegisterRequest,
   RegisterResponse,
   ReindexJobResponse,
+  ReindexJobStatusResponse,
+  ReindexJobSummaryDto,
   UpdateCollectionRequest,
   UpdateConversationRequest,
   UpsertMemberRequest,
@@ -266,7 +273,64 @@ export const conversationsApi = {
   },
 };
 
+function isHealthStatus(value: unknown): value is HealthStatus {
+  return value === 'Healthy' || value === 'Degraded' || value === 'Unhealthy';
+}
+
+function parseHealthReadyPayload(rawText: string): HealthReadyResponse | null {
+  if (!rawText) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const candidate = parsed as Record<string, unknown>;
+    if (!isHealthStatus(candidate.status) || !Array.isArray(candidate.checks)) {
+      return null;
+    }
+    const checks = candidate.checks
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        name: typeof item.name === 'string' ? item.name : 'unknown',
+        status: isHealthStatus(item.status) ? item.status : 'Unhealthy',
+        description: typeof item.description === 'string' ? item.description : null,
+        durationMs: typeof item.durationMs === 'number' ? item.durationMs : 0,
+      }));
+    return { status: candidate.status, checks };
+  } catch {
+    return null;
+  }
+}
+
 export const adminApi = {
+  getStats(signal?: AbortSignal): Promise<AdminStatsResponse> {
+    return apiRequest<AdminStatsResponse>('/api/v1/admin/stats', { signal });
+  },
+
+  listReindexJobs(
+    page = 1,
+    pageSize = 20,
+    signal?: AbortSignal,
+  ): Promise<PagedResult<ReindexJobSummaryDto>> {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+    });
+    return apiRequest<PagedResult<ReindexJobSummaryDto>>(
+      `/api/v1/admin/reindex-jobs?${params.toString()}`,
+      { signal },
+    );
+  },
+
+  getReindexJob(jobId: string, signal?: AbortSignal): Promise<ReindexJobStatusResponse> {
+    return apiRequest<ReindexJobStatusResponse>(
+      `/api/v1/admin/reindex-jobs/${encodeURIComponent(jobId)}`,
+      { signal },
+    );
+  },
+
   reindexCollection(collectionId: string, signal?: AbortSignal): Promise<ReindexJobResponse> {
     return apiRequest<ReindexJobResponse>(
       `/api/v1/admin/collections/${encodeURIComponent(collectionId)}/reindex`,
@@ -275,6 +339,43 @@ export const adminApi = {
         signal,
       },
     );
+  },
+
+  startReindex(collectionId: string, signal?: AbortSignal): Promise<ReindexJobResponse> {
+    return adminApi.reindexCollection(collectionId, signal);
+  },
+
+  async getHealthReady(signal?: AbortSignal): Promise<HealthReadyResponse> {
+    let response: Response;
+    try {
+      response = await fetch(buildApiUrl('/health/ready'), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+        },
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      throw new ApiError({
+        status: 0,
+        code: 'network.error',
+        detail: fa.errors.network,
+        isNetworkError: true,
+      });
+    }
+
+    const rawText = await response.text();
+    if (response.ok || response.status === 503) {
+      const report = parseHealthReadyPayload(rawText);
+      if (report) {
+        return report;
+      }
+    }
+
+    throw parseProblemDetailsPayload(rawText, response.status);
   },
 };
 

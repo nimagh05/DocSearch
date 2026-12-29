@@ -1,22 +1,23 @@
 import type { CollectionRole, DocumentStatus } from '../api/types';
+import {
+  DOC_STATUS_BADGE_VARIANT,
+  ROLE_BADGE_VARIANT,
+} from '../features/collections/collectionMeta';
 import { fa } from '../i18n/fa';
-
-const statusClassMap: Record<DocumentStatus, string> = {
-  Uploaded: 'badge-uploaded',
-  Processing: 'badge-processing',
-  Ready: 'badge-ready',
-  Failed: 'badge-failed',
-};
+import { Badge } from './ui/Badge';
 
 export function StatusBadge({ status }: { status: DocumentStatus }) {
   return (
-    <span className={`badge ${statusClassMap[status]}`}>
-      {status === 'Processing' && <span className="status-dot-pulse" aria-hidden="true" />}
-      <span>{fa.documentStatuses[status]}</span>
-    </span>
+    <Badge
+      variant={DOC_STATUS_BADGE_VARIANT[status]}
+      dot={status === 'Processing'}
+      pulse={status === 'Processing'}
+    >
+      {fa.documentStatuses[status]}
+    </Badge>
   );
 }
 
 export function RoleBadge({ role }: { role: CollectionRole }) {
-  return <span className="badge badge-role">{fa.roles[role]}</span>;
+  return <Badge variant={ROLE_BADGE_VARIANT[role]}>{fa.roles[role]}</Badge>;
 }
