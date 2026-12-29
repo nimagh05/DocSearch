@@ -103,4 +103,46 @@ public sealed class AuthControllerIntegrationTests(ApiTestFixture fixture)
         var problem = await loginResp.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions);
         Assert.Equal("auth.invalid_credentials", problem.GetProperty("code").GetString());
     }
+
+    [Fact]
+    public async Task Register_With_DisplayName_Returns_Trimmed_DisplayName_On_Me()
+    {
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateAnonymousClient();
+
+        var email = $"display_{Guid.NewGuid():N}@test.local";
+        var password = "StrongPassword123!";
+
+        var regResp = await client.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest(email, password, "  نیما رضایی  "));
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+
+        var loginResp = await client.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest(email, password));
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+        var loginData = await loginResp.Content.ReadFromJsonAsync<LoginResponse>(_jsonOptions);
+        Assert.NotNull(loginData);
+
+        using var authedClient = factory.CreateClient();
+        authedClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", loginData.AccessToken);
+        var meResp = await authedClient.GetAsync("/api/v1/auth/me");
+        Assert.Equal(HttpStatusCode.OK, meResp.StatusCode);
+
+        var meData = await meResp.Content.ReadFromJsonAsync<CurrentUserResponse>(_jsonOptions);
+        Assert.NotNull(meData);
+        Assert.Equal("نیما رضایی", meData.DisplayName);
+    }
+
+    [Fact]
+    public async Task Register_With_DisplayName_Exceeding_120_Chars_Returns_400()
+    {
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateAnonymousClient();
+
+        var regResp = await client.PostAsJsonAsync(
+            "/api/v1/auth/register",
+            new RegisterRequest($"longname_{Guid.NewGuid():N}@test.local", "StrongPassword123!", new string('a', 121)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, regResp.StatusCode);
+        var problem = await regResp.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions);
+        Assert.Equal("validation.failed", problem.GetProperty("code").GetString());
+    }
 }

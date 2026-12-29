@@ -51,6 +51,14 @@ public sealed class AuthController(
         var password = request.Password ?? string.Empty;
         ValidatePasswordPolicy(password);
 
+        var displayName = string.IsNullOrWhiteSpace(request.DisplayName)
+            ? null
+            : request.DisplayName.Trim();
+        if (displayName?.Length > 120)
+        {
+            throw new ValidationException("displayName", "Display name cannot exceed 120 characters.");
+        }
+
         var existingUser = await userManager.FindByEmailAsync(email);
         if (existingUser != null)
         {
@@ -62,6 +70,7 @@ public sealed class AuthController(
             Id = Guid.NewGuid().ToString(),
             UserName = email,
             Email = email,
+            DisplayName = displayName,
             EmailConfirmed = true
         };
 
@@ -126,7 +135,7 @@ public sealed class AuthController(
         }
 
         var roles = await userManager.GetRolesAsync(user);
-        return Ok(new CurrentUserResponse(user.Id, user.Email ?? currentUser.Email, roles.ToList()));
+        return Ok(new CurrentUserResponse(user.Id, user.Email ?? currentUser.Email, roles.ToList(), user.DisplayName));
     }
 
     private static bool IsValidEmail(string email)
