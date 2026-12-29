@@ -394,4 +394,100 @@ public sealed class AskControllerIntegrationTests(ApiTestFixture fixture)
         var delResp = await client.DeleteAsync($"/api/v1/conversations/{convA.Id}");
         Assert.Equal(HttpStatusCode.NotFound, delResp.StatusCode);
     }
+
+    [Fact]
+    public async Task Patch_Conversation_Updates_Title_For_Owner()
+    {
+        var collectionId = DevDatabaseSeeder.DefaultCollectionId;
+        await SeedReadyDocumentWithChunkAsync(collectionId, "مستند تست تغییر نام مکالمه.");
+
+        using var factory = fixture.CreateFactory(extraConfiguration: new Dictionary<string, string?>
+        {
+            ["Rag:MinSimilarity"] = "0.2"
+        });
+        using var client = factory.CreateClient();
+
+        var askResp = await client.PostAsJsonAsync("/api/v1/ask", new AskRequestDto("سوال تستی تغییر نام؟", [collectionId]));
+        Assert.Equal(HttpStatusCode.OK, askResp.StatusCode);
+        var askData = await askResp.Content.ReadFromJsonAsync<AskResponse>(_jsonOptions);
+        Assert.NotNull(askData?.ConversationId);
+
+        var patchResp = await client.PatchAsJsonAsync(
+            $"/api/v1/conversations/{askData.ConversationId}",
+            new UpdateConversationRequest("  عنوان جدید مکالمه  "));
+        Assert.Equal(HttpStatusCode.OK, patchResp.StatusCode);
+
+        var updated = await patchResp.Content.ReadFromJsonAsync<ConversationSummaryDto>(_jsonOptions);
+        Assert.NotNull(updated);
+        Assert.Equal(askData.ConversationId, updated.Id);
+        Assert.Equal("عنوان جدید مکالمه", updated.Title);
+
+        var listResp = await client.GetAsync("/api/v1/conversations?page=1&pageSize=20");
+        Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
+        var list = await listResp.Content.ReadFromJsonAsync<List<ConversationSummaryDto>>(_jsonOptions);
+        Assert.NotNull(list);
+        Assert.Contains(list, c => c.Id == askData.ConversationId && c.Title == "عنوان جدید مکالمه");
+    }
+
+    [Fact]
+    public async Task Patch_Conversation_Another_Users_Conversation_Returns_404()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userAId = Guid.NewGuid().ToString();
+
+        var userA = new ApplicationUser
+        {
+            Id = userAId,
+            UserName = $"{userAId}@test.local",
+            Email = $"{userAId}@test.local"
+        };
+        await db.Users.AddAsync(userA);
+
+        var convA = new Conversation
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = userAId,
+            Title = "User A Conversation",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await db.Conversations.AddAsync(convA);
+        await db.SaveChangesAsync();
+
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+
+        var patchResp = await client.PatchAsJsonAsync(
+            $"/api/v1/conversations/{convA.Id}",
+            new UpdateConversationRequest("New Title"));
+        Assert.Equal(HttpStatusCode.NotFound, patchResp.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public async Task Patch_Conversation_Invalid_Title_Returns_400(string invalidTitle)
+    {
+        await using var db = fixture.CreateDbContext();
+        var conv = new Conversation
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = DevDatabaseSeeder.DefaultUserId,
+            Title = "Original Title",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await db.Conversations.AddAsync(conv);
+        await db.SaveChangesAsync();
+
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+
+        var patchResp = await client.PatchAsJsonAsync(
+            $"/api/v1/conversations/{conv.Id}",
+            new UpdateConversationRequest(invalidTitle));
+        Assert.Equal(HttpStatusCode.BadRequest, patchResp.StatusCode);
+
+        var problem = await patchResp.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions);
+        Assert.Equal("validation.failed", problem.GetProperty("code").GetString());
+    }
 }

@@ -27,6 +27,8 @@ public sealed record ConversationSummaryDto(
     string? Title,
     DateTimeOffset CreatedAt);
 
+public sealed record UpdateConversationRequest(string? Title);
+
 public sealed record ConversationMessageDto(
     Guid Id,
     Guid ConversationId,

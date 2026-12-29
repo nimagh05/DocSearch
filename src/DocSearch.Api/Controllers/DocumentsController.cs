@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 
 namespace DocSearch.Api.Controllers;
 
@@ -162,6 +163,7 @@ public sealed class DocumentsController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         [FromQuery] DocumentStatus? status = null,
+        [FromQuery] string? q = null,
         CancellationToken ct = default)
     {
         await _accessService.EnsureAccessAsync(_currentUser.UserId, collectionId, CollectionRole.Viewer, ct);
@@ -172,6 +174,13 @@ public sealed class DocumentsController : ControllerBase
         if (status.HasValue)
         {
             query = query.Where(d => d.Status == status.Value);
+        }
+
+        var trimmedQuery = q?.Trim();
+        if (!string.IsNullOrEmpty(trimmedQuery))
+        {
+            var pattern = $"%{EscapeLikePattern(trimmedQuery)}%";
+            query = query.Where(d => EF.Functions.ILike(d.FileName, pattern, "\\"));
         }
 
         var total = await query.CountAsync(ct);
@@ -232,7 +241,10 @@ public sealed class DocumentsController : ControllerBase
     [HttpGet("documents/{id:guid}/file")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DownloadFile([FromRoute] Guid id, CancellationToken ct)
+    public async Task<IActionResult> DownloadFile(
+        [FromRoute] Guid id,
+        [FromQuery] bool inline = false,
+        CancellationToken ct = default)
     {
         var document = await _dbContext.Documents
             .FirstOrDefaultAsync(d => d.Id == id, ct);
@@ -245,6 +257,14 @@ public sealed class DocumentsController : ControllerBase
         await _accessService.EnsureAccessAsync(_currentUser.UserId, document.CollectionId, CollectionRole.Viewer, ct, "Document was not found or is not visible.");
 
         var stream = await _fileStorage.OpenReadAsync(document.StoragePath, ct);
+
+        if (inline)
+        {
+            var contentDisposition = new ContentDispositionHeaderValue("inline");
+            contentDisposition.SetHttpFileName(document.FileName);
+            Response.Headers.ContentDisposition = contentDisposition.ToString();
+            return File(stream, "application/pdf", enableRangeProcessing: true);
+        }
 
         return File(stream, "application/pdf", document.FileName, enableRangeProcessing: true);
     }
@@ -328,4 +348,10 @@ public sealed class DocumentsController : ControllerBase
 
         return Accepted($"/api/v1/documents/{document.Id}", response);
     }
+
+    private static string EscapeLikePattern(string value) =>
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 }

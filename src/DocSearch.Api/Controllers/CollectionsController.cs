@@ -29,6 +29,7 @@ public sealed class CollectionsController(
     public async Task<IActionResult> ListCollections(
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
+        [FromQuery] string? q = null,
         CancellationToken ct = default)
     {
         var effectivePage = Math.Max(1, page);
@@ -36,14 +37,22 @@ public sealed class CollectionsController(
 
         var readableIds = await accessService.GetReadableCollectionIdsAsync(currentUser.UserId, null, ct);
 
-        var total = await dbContext.Collections
+        var collectionsQuery = dbContext.Collections
             .AsNoTracking()
-            .Where(c => readableIds.Contains(c.Id))
-            .CountAsync(ct);
+            .Where(c => readableIds.Contains(c.Id));
 
-        var collections = await dbContext.Collections
-            .AsNoTracking()
-            .Where(c => readableIds.Contains(c.Id))
+        var trimmedQuery = q?.Trim();
+        if (!string.IsNullOrEmpty(trimmedQuery))
+        {
+            var pattern = $"%{EscapeLikePattern(trimmedQuery)}%";
+            collectionsQuery = collectionsQuery.Where(c =>
+                EF.Functions.ILike(c.Name, pattern, "\\") ||
+                (c.Description != null && EF.Functions.ILike(c.Description, pattern, "\\")));
+        }
+
+        var total = await collectionsQuery.CountAsync(ct);
+
+        var collections = await collectionsQuery
             .OrderByDescending(c => c.CreatedAt)
             .Skip((effectivePage - 1) * effectivePageSize)
             .Take(effectivePageSize)
@@ -384,4 +393,10 @@ public sealed class CollectionsController(
 
         return NoContent();
     }
+
+    private static string EscapeLikePattern(string value) =>
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 }
