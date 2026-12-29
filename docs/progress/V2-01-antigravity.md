@@ -43,25 +43,23 @@
    - `test_ocr_semaphore_serializes_concurrent_ocr_calls`
    - `test_ocr_multipage_renders_each_page_independently`
 
+## Verification results (all passing)
+- **Non-integration .NET tests** (`dotnet test --no-build --filter "Category!=Integration&Category!=RequiresOllama"`):
+  - `Passed!  - Failed:     0, Passed:   199, Skipped:     0, Total:   199, Duration: 2 s - DocSearch.Application.Tests.dll (net10.0)`
+  - `Passed!  - Failed:     0, Passed:    20, Skipped:     0, Total:    20, Duration: 4 s - DocSearch.Api.Tests.dll (net10.0)`
+  - `Passed!  - Failed:     0, Passed:    86, Skipped:     0, Total:    86, Duration: 7 s - DocSearch.Infrastructure.Tests.dll (net10.0)`
+- **Integration .NET tests** (`dotnet test --filter "Category=Integration"`, with Docker Desktop running):
+  - `Passed!  - Failed:     0, Passed:    67, Skipped:     0, Total:    67, Duration: 13 s - DocSearch.Infrastructure.Tests.dll (net10.0)`
+  - `Passed!  - Failed:     0, Passed:    60, Skipped:     0, Total:    60, Duration: 31 s - DocSearch.Api.Tests.dll (net10.0)`
+  - (`DocSearch.Domain.Tests.dll` and `DocSearch.Application.Tests.dll`: no tests matched filter.)
+- **Formatting:** `dotnet format --verify-no-changes --no-restore` exited `0` (clean).
+- **Extractor tests:** `.\.venv\Scripts\python.exe -m pytest tools/extractor/tests` → `20 passed, 1 skipped, 1 warning in 17.03s`.
+- **Frontend checks (`web/`):** `npm run typecheck` clean, `npm test` (`41 passed (41)`), `npm run build` succeeded (`built in 2.12s`).
+- **Local dev DB migration:** started `db` (`docker compose up -d --wait db`), loaded `.env` via `. .\scripts\load-env.ps1`, ran `dotnet ef database update -p src/DocSearch.Infrastructure -s src/DocSearch.Api` → `Applying migration '20261229170005_AddUserDisplayName'. Done.`, then stopped `db` (`docker compose stop db`, preserving `dbdata` volume).
+
 ## What is NOT verified yet
-- **Docker Desktop was not running** during this session (`npipe:////./pipe/dockerDesktopLinuxEngine` unavailable), so `[Trait("Category", "Integration")]` Testcontainers tests (including the 9 new API integration tests and the `AddUserDisplayName` migration execution against PostgreSQL 16) were compiled cleanly but **not executed**.
 - `test_ocr_endpoint_scanned_sample_real_tesseract` was skipped because Tesseract is not installed on the Windows host.
 
-## How to continue / Commands to run
-1. Start Docker Desktop, then run the full integration suite:
-   ```powershell
-   dotnet test --filter "Category=Integration"
-   ```
-2. Verify applying the new migration on your local dev database (after loading `.env` via `scripts/load-env.ps1`):
-   ```powershell
-   .\scripts\load-env.ps1
-   dotnet ef database update -p src/DocSearch.Infrastructure -s src/DocSearch.Api
-   ```
-3. Run non-Docker checks again if making changes:
-   ```powershell
-   dotnet build -warnaserror
-   dotnet test --no-build --filter "Category!=Integration&Category!=RequiresOllama"
-   dotnet format --verify-no-changes --no-restore
-   .\.venv\Scripts\python.exe -m pytest tools/extractor/tests
-   ```
-4. Next task: `V2-02 — Multi-Turn Conversation Memory & Query Contextualization [PLAN-FIRST]` (start in a new conversation).
+## How to continue
+1. Next task: `V2-02 — Multi-Turn Conversation Memory & Query Contextualization [PLAN-FIRST]` (start in a new conversation).
+2. Merged into `main` via `--no-ff` merge of `feature/v2-01-backend-fixes` (feature branch retained).
