@@ -207,6 +207,7 @@ public interface IReindexService
 {
     Task<Guid> EnqueueReindexAsync(Guid collectionId, CancellationToken ct);
     Task<ReindexJobStatusResponse> GetJobStatusAsync(Guid jobId, CancellationToken ct);
+    Task<PagedResult<ReindexJobSummaryDto>> ListJobsAsync(int page, int pageSize, CancellationToken ct);
     Task ProcessJobAsync(Guid jobId, CancellationToken ct);
 }
 

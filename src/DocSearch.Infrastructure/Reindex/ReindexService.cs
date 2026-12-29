@@ -130,6 +130,52 @@ public sealed class ReindexService : IReindexService
             job.ErrorMessage);
     }
 
+    public async Task<PagedResult<ReindexJobSummaryDto>> ListJobsAsync(int page, int pageSize, CancellationToken ct)
+    {
+        var effectivePage = Math.Max(1, page);
+        var effectivePageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _dbContext.ReindexJobs.AsNoTracking();
+        var total = await query.CountAsync(ct).ConfigureAwait(false);
+
+        var rows = await query
+            .OrderByDescending(j => j.CreatedAt)
+            .ThenByDescending(j => j.Id)
+            .Skip((effectivePage - 1) * effectivePageSize)
+            .Take(effectivePageSize)
+            .Select(j => new
+            {
+                j.Id,
+                j.CollectionId,
+                CollectionName = j.Collection!.Name,
+                j.Status,
+                j.TotalChunks,
+                j.DoneChunks,
+                j.EmbeddingModel,
+                j.CreatedAt,
+                j.FinishedAt,
+                j.ErrorMessage
+            })
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var items = rows
+            .Select(j => new ReindexJobSummaryDto(
+                j.Id,
+                j.CollectionId,
+                j.CollectionName,
+                j.Status.ToString(),
+                j.TotalChunks,
+                j.DoneChunks,
+                j.EmbeddingModel,
+                j.CreatedAt,
+                j.FinishedAt,
+                j.ErrorMessage))
+            .ToList();
+
+        return new PagedResult<ReindexJobSummaryDto>(items, total, effectivePage, effectivePageSize);
+    }
+
     public async Task ProcessJobAsync(Guid jobId, CancellationToken ct)
     {
         _logger.LogInformation("Beginning reindex job {JobId}", jobId);
