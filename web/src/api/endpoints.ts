@@ -50,11 +50,20 @@ export const authApi = {
 };
 
 export const collectionsApi = {
-  list(page = 1, pageSize = 20, signal?: AbortSignal): Promise<PagedCollectionsResponse> {
+  list(
+    page = 1,
+    pageSize = 20,
+    signal?: AbortSignal,
+    q?: string,
+  ): Promise<PagedCollectionsResponse> {
     const params = new URLSearchParams({
       page: String(page),
       pageSize: String(pageSize),
     });
+    const trimmedQuery = q?.trim();
+    if (trimmedQuery) {
+      params.set('q', trimmedQuery);
+    }
     return apiRequest<PagedCollectionsResponse>(`/api/v1/collections?${params.toString()}`, {
       signal,
     });

@@ -1,15 +1,77 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import {
+  ArrowUpDown,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  FolderOpen,
+  FolderPlus,
+  MessageSquareText,
+  Plus,
+  Search,
+  SearchX,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { collectionsApi } from '../api/endpoints';
-import type { CollectionDto } from '../api/types';
+import type { CollectionDto, CollectionRole } from '../api/types';
 import { ErrorAlert } from '../components/ErrorAlert';
-import { ChatIcon, FileTextIcon, FolderIcon, PlusIcon } from '../components/Icons';
 import { Layout } from '../components/Layout';
-import { RoleBadge } from '../components/StatusBadge';
 import { useToast } from '../components/Toast';
+import { Badge, type BadgeVariant } from '../components/ui/Badge';
+import { Button } from '../components/ui/Button';
+import { Card } from '../components/ui/Card';
+import { EmptyState } from '../components/ui/EmptyState';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../components/ui/Select';
+import { Skeleton } from '../components/ui/Skeleton';
+import { CreateCollectionDialog } from '../features/collections/CreateCollectionDialog';
 import { fa } from '../i18n/fa';
+import { cn } from '../lib/cn';
 
 const PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 300;
+const SKELETON_COUNT = 6;
+
+type CollectionSort = 'newest' | 'name' | 'documents';
+
+const ROLE_STYLES: Record<CollectionRole, { badgeVariant: BadgeVariant; iconWrapClass: string }> = {
+  Owner: {
+    badgeVariant: 'primary',
+    iconWrapClass: 'border-brand/20 bg-brand/10 text-brand',
+  },
+  Editor: {
+    badgeVariant: 'accent',
+    iconWrapClass: 'border-brand-accent/20 bg-brand-accent/10 text-brand-accent',
+  },
+  Viewer: {
+    badgeVariant: 'neutral',
+    iconWrapClass: 'border-border bg-subtle text-muted',
+  },
+};
+
+const jalaliFormatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function formatJalaliDate(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return jalaliFormatter.format(date);
+}
+
+const actionLinkBase =
+  'inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface';
 
 export function CollectionsPage() {
   const { showToast } = useToast();
@@ -17,292 +79,402 @@ export function CollectionsPage() {
   const [items, setItems] = useState<CollectionDto[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<unknown>(null);
 
-  const [showCreate, setShowCreate] = useState(false);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [createApiError, setCreateApiError] = useState<unknown>(null);
-  const [isCreating, setIsCreating] = useState(false);
-  const [filterText, setFilterText] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [activeQuery, setActiveQuery] = useState('');
+  const [sortBy, setSortBy] = useState<CollectionSort>('newest');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
 
-  const nameId = useId();
-  const descId = useId();
-  const filterId = useId();
+  const searchId = useId();
+  const sortId = useId();
 
-  const loadCollections = useCallback(async (targetPage: number, signal?: AbortSignal) => {
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const result = await collectionsApi.list(targetPage, PAGE_SIZE, signal);
-      setItems(result.items);
-      setTotal(result.total);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
+  const loadCollections = useCallback(
+    async (targetPage: number, query: string, signal?: AbortSignal) => {
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const result = await collectionsApi.list(targetPage, PAGE_SIZE, signal, query);
+        if (signal?.aborted) {
+          return;
+        }
+        setItems(result.items);
+        setTotal(result.total);
+        setHasLoaded(true);
+      } catch (err) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        setItems([]);
+        setTotal(0);
+        setLoadError(err);
+      } finally {
+        if (!signal?.aborted) {
+          setIsLoading(false);
+        }
       }
-      setLoadError(err);
-    } finally {
-      setIsLoading(false);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === activeQuery) {
+      return;
     }
-  }, []);
+    const timerId = window.setTimeout(() => {
+      setActiveQuery(trimmed);
+      setPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timerId);
+  }, [searchInput, activeQuery]);
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadCollections(page, controller.signal);
+    void loadCollections(page, activeQuery, controller.signal);
     return () => controller.abort();
-  }, [page, loadCollections]);
+  }, [page, activeQuery, refreshTick, loadCollections]);
 
-  const handleCreate = async (event: FormEvent) => {
-    event.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed || trimmed.length > 200) {
-      setFormError(fa.collections.nameRequired);
-      return;
+  const handleClearSearch = useCallback(() => {
+    setSearchInput('');
+    setActiveQuery('');
+    setPage(1);
+  }, []);
+
+  const handleCollectionCreated = useCallback(() => {
+    showToast(fa.collections.createdSuccess, 'success');
+    setSearchInput('');
+    setActiveQuery('');
+    setPage(1);
+    setRefreshTick((tick) => tick + 1);
+  }, [showToast]);
+
+  const sortedItems = useMemo(() => {
+    const list = [...items];
+    switch (sortBy) {
+      case 'name':
+        return list.sort((a, b) => a.name.localeCompare(b.name, 'fa'));
+      case 'documents':
+        return list.sort(
+          (a, b) =>
+            b.documentCount - a.documentCount ||
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        );
+      case 'newest':
+      default:
+        return list.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+        );
     }
-
-    setFormError(null);
-    setCreateApiError(null);
-    setIsCreating(true);
-
-    try {
-      await collectionsApi.create({
-        name: trimmed,
-        description: description.trim() || null,
-      });
-      setName('');
-      setDescription('');
-      setShowCreate(false);
-      setPage(1);
-      showToast(fa.collections.createdSuccess, 'success');
-      await loadCollections(1);
-    } catch (err) {
-      setCreateApiError(err);
-    } finally {
-      setIsCreating(false);
-    }
-  };
+  }, [items, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const normalizedFilter = filterText.trim().toLowerCase();
-  const visibleItems = normalizedFilter
-    ? items.filter(
-        (c) =>
-          c.name.toLowerCase().includes(normalizedFilter) ||
-          (c.description && c.description.toLowerCase().includes(normalizedFilter)),
-      )
-    : items;
+  const showToolbar = Boolean(
+    activeQuery || searchInput.trim() || (hasLoaded && items.length > 0),
+  );
 
   return (
     <Layout>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">{fa.collections.pageTitle}</h1>
-          <p className="page-subtitle">{fa.collections.pageDescription}</p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setShowCreate((prev) => !prev);
-            setFormError(null);
-            setCreateApiError(null);
-          }}
-        >
-          {!showCreate && <PlusIcon />}
-          <span>{showCreate ? fa.common.cancel : fa.collections.newCollection}</span>
-        </button>
-      </div>
+      <div className="space-y-6">
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="m-0 text-2xl font-bold tracking-tight text-fg">
+                {fa.collections.pageTitle}
+              </h1>
+              {hasLoaded && !isLoading && loadError === null && (
+                <Badge variant={activeQuery ? 'accent' : 'primary'}>
+                  {activeQuery
+                    ? fa.collections.searchResultsBadge(total)
+                    : fa.collections.totalBadge(total)}
+                </Badge>
+              )}
+            </div>
+            <p className="m-0 text-sm leading-relaxed text-muted">
+              {fa.collections.pageDescription}
+            </p>
+          </div>
 
-      {showCreate && (
-        <section className="card panel-reveal" style={{ marginBlockEnd: '24px' }} aria-label={fa.collections.newCollection}>
-          <h2 className="section-heading">{fa.collections.newCollection}</h2>
-          <form className="form-stack" onSubmit={handleCreate} noValidate>
-            {createApiError !== null && (
-              <ErrorAlert
-                error={createApiError}
-                context="collection"
-                onDismiss={() => setCreateApiError(null)}
-              />
-            )}
+          <Button
+            type="button"
+            onClick={() => setIsCreateOpen(true)}
+            className="self-start sm:self-auto"
+          >
+            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{fa.collections.newCollection}</span>
+          </Button>
+        </header>
 
-            <div className="field">
-              <label className="field-label" htmlFor={nameId}>
-                {fa.collections.nameLabel}
+        <CreateCollectionDialog
+          open={isCreateOpen}
+          onOpenChange={setIsCreateOpen}
+          onCreated={handleCollectionCreated}
+        />
+
+        {showToolbar && (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-md">
+              <label htmlFor={searchId} className="sr-only">
+                {fa.collections.filterLabel}
               </label>
-              <input
-                id={nameId}
-                type="text"
-                className="input"
-                maxLength={200}
-                placeholder={fa.collections.namePlaceholder}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (formError) setFormError(null);
-                  if (createApiError) setCreateApiError(null);
-                }}
-                aria-invalid={Boolean(formError)}
+              <Search
+                className="pointer-events-none absolute top-1/2 start-3 h-4 w-4 -translate-y-1/2 text-muted"
+                aria-hidden="true"
               />
-              {formError && (
-                <span className="field-error" role="alert">
-                  {formError}
-                </span>
+              <input
+                id={searchId}
+                type="search"
+                className={cn(
+                  'min-h-10 w-full appearance-none rounded-lg border border-border bg-surface py-2 ps-10 pe-10 text-sm text-fg transition-colors',
+                  'placeholder:text-muted/75',
+                  'hover:border-slate-300 dark:hover:border-slate-700',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:border-brand',
+                  '[&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden',
+                )}
+                placeholder={fa.collections.filterPlaceholder}
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+              />
+              {searchInput.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  aria-label={fa.collections.clearSearch}
+                  className={cn(
+                    'absolute top-1/2 end-1.5 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted transition-colors',
+                    'hover:bg-subtle hover:text-fg',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
+                  )}
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               )}
             </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor={descId}>
-                {fa.collections.descriptionLabel}
+            <div className="flex items-center gap-2 sm:shrink-0">
+              <ArrowUpDown className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
+              <label htmlFor={sortId} className="text-xs font-medium whitespace-nowrap text-muted">
+                {fa.collections.sortLabel}
               </label>
-              <input
-                id={descId}
-                type="text"
-                className="input"
-                maxLength={2000}
-                placeholder={fa.collections.descriptionPlaceholder}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
+              <Select
+                value={sortBy}
+                onValueChange={(value) => {
+                  if (value === 'newest' || value === 'name' || value === 'documents') {
+                    setSortBy(value);
+                  }
+                }}
+              >
+                <SelectTrigger id={sortId} className="w-40 min-w-[9.5rem]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="newest">{fa.collections.sortOptions.newest}</SelectItem>
+                  <SelectItem value="name">{fa.collections.sortOptions.name}</SelectItem>
+                  <SelectItem value="documents">{fa.collections.sortOptions.documents}</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
+          </div>
+        )}
 
-            <div>
-              <button type="submit" className="btn btn-primary" disabled={isCreating}>
-                {isCreating ? fa.common.creating : fa.common.create}
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      {loadError !== null && (
-        <div style={{ marginBlockEnd: '16px' }}>
+        {loadError !== null && (
           <ErrorAlert
             error={loadError}
             context="collection"
-            onRetry={() => void loadCollections(page)}
+            onRetry={() => setRefreshTick((tick) => tick + 1)}
           />
-        </div>
-      )}
+        )}
 
-      {isLoading ? (
-        <div className="collections-grid" role="status" aria-live="polite" aria-label={fa.common.loading}>
-          <span className="sr-only">{fa.common.loading}</span>
-          {[0, 1, 2].map((idx) => (
-            <div key={idx} className="card skeleton-card" aria-hidden="true">
-              <div className="skeleton-line skeleton-line-lg" />
-              <div className="skeleton-line skeleton-line-md" />
-              <div className="skeleton-line skeleton-line-sm" style={{ marginBlockStart: 'auto' }} />
-            </div>
-          ))}
-        </div>
-      ) : items.length === 0 && loadError === null ? (
-        <div className="card empty-state">
-          <h2 className="empty-state-title">{fa.collections.emptyTitle}</h2>
-          <p>{fa.collections.emptyDescription}</p>
-          {!showCreate && (
-            <button type="button" className="btn btn-primary" onClick={() => setShowCreate(true)}>
-              <PlusIcon />
-              <span>{fa.collections.newCollection}</span>
-            </button>
-          )}
-        </div>
-      ) : (
-        <>
-          <div className="collections-toolbar">
-            <label className="sr-only" htmlFor={filterId}>
-              {fa.collections.filterLabel}
-            </label>
-            <input
-              id={filterId}
-              type="search"
-              className="input"
-              placeholder={fa.collections.filterPlaceholder}
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-            />
+        {isLoading ? (
+          <div
+            role="status"
+            aria-live="polite"
+            aria-label={fa.common.loading}
+            className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+          >
+            <span className="sr-only">{fa.common.loading}</span>
+            {Array.from({ length: SKELETON_COUNT }, (_, index) => (
+              <Card key={index} className="flex h-48 flex-col justify-between p-5" aria-hidden="true">
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <Skeleton className="h-10 w-10 shrink-0 rounded-xl" />
+                      <Skeleton className="h-5 w-3/4" />
+                    </div>
+                    <Skeleton className="h-5 w-14 shrink-0 rounded-full" />
+                  </div>
+                  <div className="space-y-2 pt-1">
+                    <Skeleton className="h-3.5 w-full" />
+                    <Skeleton className="h-3.5 w-2/3" />
+                  </div>
+                </div>
+                <div className="space-y-3 border-t border-border/70 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Skeleton className="h-3.5 w-16" />
+                    <Skeleton className="h-3.5 w-20" />
+                  </div>
+                  <div className="flex gap-2">
+                    <Skeleton className="h-9 flex-1 rounded-lg" />
+                    <Skeleton className="h-9 flex-1 rounded-lg" />
+                  </div>
+                </div>
+              </Card>
+            ))}
           </div>
-
-          {visibleItems.length === 0 ? (
-            <div className="card empty-state">
-              <p>{fa.collections.filterEmpty}</p>
-            </div>
+        ) : loadError === null && sortedItems.length === 0 ? (
+          activeQuery ? (
+            <EmptyState
+              icon={<SearchX className="h-6 w-6" />}
+              title={fa.collections.searchEmptyTitle}
+              description={fa.collections.searchEmptyDescription(activeQuery)}
+              action={
+                <Button type="button" variant="secondary" onClick={handleClearSearch}>
+                  <X className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{fa.collections.clearSearch}</span>
+                </Button>
+              }
+            />
           ) : (
-            <div className="collections-grid">
-              {visibleItems.map((collection) => (
-                <article key={collection.id} className="card collection-card">
-                  <div>
-                    <div className="collection-card-head">
-                      <h2 className="collection-card-title">
-                        <bdi>{collection.name}</bdi>
-                      </h2>
-                      <RoleBadge role={collection.role} />
-                    </div>
-                    {collection.description && (
-                      <p className="collection-card-desc">
-                        <bdi>{collection.description}</bdi>
-                      </p>
-                    )}
-                  </div>
+            <EmptyState
+              icon={<FolderPlus className="h-6 w-6" />}
+              title={fa.collections.emptyTitle}
+              description={fa.collections.emptyDescription}
+              action={
+                <Button type="button" onClick={() => setIsCreateOpen(true)}>
+                  <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{fa.collections.newCollection}</span>
+                </Button>
+              }
+            />
+          )
+        ) : loadError === null ? (
+          <>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {sortedItems.map((collection) => {
+                const roleStyle = ROLE_STYLES[collection.role];
+                const formattedDate = formatJalaliDate(collection.createdAt);
 
-                  <div className="collection-card-footer">
-                    <div className="collection-card-meta">
-                      <span className="collection-meta-item">
-                        <FileTextIcon />
-                        <span>{fa.collections.documentCount(collection.documentCount)}</span>
-                      </span>
-                      <span>
-                        <bdi dir="ltr">{new Date(collection.createdAt).toLocaleDateString('fa-IR')}</bdi>
-                      </span>
-                    </div>
+                return (
+                  <article key={collection.id} className="h-full min-w-0">
+                    <Card
+                      className={cn(
+                        'group flex h-full flex-col gap-4 border-border/90 p-5 transition-all duration-200',
+                        'hover:-translate-y-0.5 hover:border-brand/35 hover:shadow-md',
+                        'motion-reduce:hover:translate-y-0',
+                      )}
+                    >
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border',
+                                roleStyle.iconWrapClass,
+                              )}
+                            >
+                              <FolderOpen className="h-5 w-5" />
+                            </span>
+                            <h2 className="m-0 line-clamp-2 min-w-0 break-words text-base font-semibold leading-snug text-fg">
+                              <bdi>{collection.name}</bdi>
+                            </h2>
+                          </div>
 
-                    <div className="collection-card-actions">
-                      <Link to={`/collections/${collection.id}`} className="btn btn-primary btn-sm">
-                        <FolderIcon />
-                        <span>{fa.collections.openCollection}</span>
-                      </Link>
-                      <Link
-                        to={`/chat?collectionId=${encodeURIComponent(collection.id)}`}
-                        className="btn btn-secondary btn-sm"
-                      >
-                        <ChatIcon />
-                        <span>{fa.collections.askInCollection}</span>
-                      </Link>
-                    </div>
-                  </div>
-                </article>
-              ))}
+                          <Badge variant={roleStyle.badgeVariant} className="shrink-0">
+                            {fa.roles[collection.role]}
+                          </Badge>
+                        </div>
+
+                        {collection.description && (
+                          <p className="m-0 line-clamp-2 break-words text-sm leading-relaxed text-muted">
+                            <bdi>{collection.description}</bdi>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="mt-auto flex flex-col gap-3 border-t border-border/70 pt-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                          <span className="inline-flex items-center gap-1.5">
+                            <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{fa.collections.documentCount(collection.documentCount)}</span>
+                          </span>
+                          {formattedDate && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Calendar className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span className="sr-only">{fa.collections.createdAtLabel}</span>
+                              <bdi dir="ltr">{formattedDate}</bdi>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            to={`/collections/${collection.id}`}
+                            className={cn(
+                              actionLinkBase,
+                              'bg-brand text-white hover:bg-blue-800 dark:text-canvas dark:hover:bg-blue-400',
+                            )}
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{fa.collections.openCollection}</span>
+                          </Link>
+                          <Link
+                            to={`/chat?collectionId=${encodeURIComponent(collection.id)}`}
+                            className={cn(
+                              actionLinkBase,
+                              'border border-border bg-surface text-fg hover:bg-subtle',
+                            )}
+                          >
+                            <MessageSquareText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>{fa.collections.askInCollection}</span>
+                          </Link>
+                        </div>
+                      </div>
+                    </Card>
+                  </article>
+                );
+              })}
             </div>
-          )}
 
-          {totalPages > 1 && (
-            <nav className="pagination" aria-label={fa.collections.pageTitle}>
-              <span>{fa.common.totalItems(total)}</span>
-              <div className="pagination-controls">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {fa.common.previousPage}
-                </button>
-                <span>{fa.common.pageOf(page, totalPages)}</span>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  {fa.common.nextPage}
-                </button>
-              </div>
-            </nav>
-          )}
-        </>
-      )}
+            {totalPages > 1 && (
+              <nav
+                aria-label={fa.collections.pageTitle}
+                className="flex flex-col items-center justify-between gap-3 border-t border-border pt-4 text-sm text-muted sm:flex-row"
+              >
+                <span>{fa.common.totalItems(total)}</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={page <= 1}
+                    onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+                  >
+                    <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{fa.common.previousPage}</span>
+                  </Button>
+                  <span className="px-2 text-xs font-medium text-fg whitespace-nowrap">
+                    {fa.common.pageOf(page, totalPages)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={page >= totalPages}
+                    onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
+                  >
+                    <span>{fa.common.nextPage}</span>
+                    <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  </Button>
+                </div>
+              </nav>
+            )}
+          </>
+        ) : null}
+      </div>
     </Layout>
   );
 }
