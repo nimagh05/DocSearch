@@ -1,5 +1,6 @@
+import { Check, ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { CheckIcon, ChevronDownIcon } from './Icons';
+import { cn } from '../lib/cn';
 
 export interface CustomSelectOption<T extends string> {
   value: T;
@@ -190,7 +191,12 @@ export function CustomSelect<T extends string>({
   return (
     <div
       ref={rootRef}
-      className={`custom-select ${compact ? 'custom-select-compact' : ''} ${alignEnd ? 'custom-select-align-end' : ''} ${className}`.trim()}
+      className={cn(
+        'relative min-w-0',
+        compact ? 'inline-block w-auto min-w-[150px]' : 'w-full',
+        isOpen && 'z-40',
+        className,
+      )}
       data-open={isOpen ? 'true' : 'false'}
       data-placement={placement}
     >
@@ -206,21 +212,33 @@ export function CustomSelect<T extends string>({
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
         disabled={disabled}
-        className={`custom-select-trigger ${compact ? 'custom-select-trigger-compact' : ''}`}
+        className={cn(
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border bg-surface text-start text-fg transition-colors',
+          'hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
+          'disabled:cursor-not-allowed disabled:opacity-60',
+          isOpen ? 'border-brand' : 'border-border',
+          compact ? 'min-h-8 px-3 py-1 text-xs font-semibold' : 'min-h-10 px-3 py-2 text-sm',
+        )}
         onClick={() => (isOpen ? setIsOpen(false) : openMenu())}
         onKeyDown={handleKeyDown}
       >
-        <span className="custom-select-trigger-value">
+        <span className="inline-flex min-w-0 items-center gap-2">
           {selectedOption?.dotColor && (
             <span
-              className="custom-select-dot"
+              className="h-2 w-2 shrink-0 rounded-full"
               style={{ backgroundColor: selectedOption.dotColor }}
               aria-hidden="true"
             />
           )}
-          <span className="custom-select-trigger-label">{selectedOption?.label ?? ''}</span>
+          <span className="truncate">{selectedOption?.label ?? ''}</span>
         </span>
-        <ChevronDownIcon className="ui-icon custom-select-chevron" />
+        <ChevronDown
+          className={cn(
+            'h-4 w-4 shrink-0 text-muted transition-transform duration-150',
+            isOpen && 'rotate-180',
+          )}
+          aria-hidden="true"
+        />
       </button>
 
       {isOpen && (
@@ -229,7 +247,12 @@ export function CustomSelect<T extends string>({
           role="listbox"
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
-          className="custom-select-menu panel-reveal"
+          className={cn(
+            'absolute z-50 m-0 flex w-max min-w-full max-w-[min(320px,88vw)] list-none flex-col gap-0.5 rounded-lg border border-border bg-surface p-1 shadow-lg',
+            'animate-[fadeInUp_0.18s_ease-out] motion-reduce:animate-none',
+            placement === 'bottom' ? 'top-[calc(100%+4px)]' : 'bottom-[calc(100%+4px)]',
+            alignEnd ? 'end-0 start-auto' : 'start-0',
+          )}
           tabIndex={-1}
         >
           {options.map((option, idx) => {
@@ -243,29 +266,37 @@ export function CustomSelect<T extends string>({
                 aria-selected={isSelected}
                 data-selected={isSelected ? 'true' : 'false'}
                 data-highlighted={isHighlighted ? 'true' : 'false'}
-                className="custom-select-option"
+                className={cn(
+                  'flex cursor-pointer items-start justify-between gap-3 rounded-md px-3 py-2 text-start transition-colors',
+                  isSelected && 'bg-brand/10 text-brand',
+                  !isSelected && isHighlighted && 'bg-subtle text-fg',
+                )}
                 onMouseEnter={() => setHighlightedIndex(idx)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                 }}
                 onClick={() => selectByIndex(idx)}
               >
-                <span className="custom-select-option-main">
-                  <span className="custom-select-option-title-row">
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="inline-flex items-center gap-2">
                     {option.dotColor && (
                       <span
-                        className="custom-select-dot"
+                        className="h-2 w-2 shrink-0 rounded-full"
                         style={{ backgroundColor: option.dotColor }}
                         aria-hidden="true"
                       />
                     )}
-                    <span className="custom-select-option-label">{option.label}</span>
+                    <span className="text-sm font-semibold">{option.label}</span>
                   </span>
                   {option.description && (
-                    <span className="custom-select-option-desc">{option.description}</span>
+                    <span className="text-xs leading-snug text-muted">
+                      {option.description}
+                    </span>
                   )}
                 </span>
-                {isSelected && <CheckIcon className="ui-icon custom-select-check" />}
+                {isSelected && (
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                )}
               </li>
             );
           })}

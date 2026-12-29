@@ -1,8 +1,7 @@
-@layer theme, base, legacy, components, utilities;
+@layer theme, base, components, utilities;
 @import 'tailwindcss';
 @import './fonts.css';
 @import './tokens.css';
-@import './global.css' layer(legacy);
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -22,29 +21,35 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* Temporary coexistence shims for legacy global.css (removed in V2-11) */
-@layer legacy {
-  p {
-    margin-block: 1em;
+@layer base {
+  html {
+    font-size: 16px;
+    scroll-padding-top: calc(var(--header-height) + 1rem);
+    overflow-x: clip;
   }
 
-  ul {
-    list-style-type: disc;
+  body {
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
   }
 
-  .dark .app-header {
-    background: rgba(17, 24, 39, 0.92);
+  bdi {
+    unicode-bidi: plaintext;
   }
+}
 
-  .dark .alert-trace-badge {
-    background: rgba(15, 23, 42, 0.72);
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
-
-  .dark .doc-row-error-hint:hover {
-    background: rgba(220, 38, 38, 0.28);
-  }
-
-  .dark .doc-error-technical-text {
-    background: rgba(15, 23, 42, 0.72);
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

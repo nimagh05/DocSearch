@@ -1,7 +1,9 @@
+import { Upload } from 'lucide-react';
 import { useId, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { fa } from '../i18n/fa';
+import { cn } from '../lib/cn';
 import { ErrorAlert } from './ErrorAlert';
-import { UploadIcon } from './Icons';
+import { Button } from './ui/Button';
 
 interface FileDropProps {
   onFileSelected: (file: File) => void;
@@ -85,9 +87,14 @@ export function FileDrop({
   };
 
   return (
-    <div className="form-stack">
+    <div className="flex flex-col gap-4">
       <div
-        className="file-drop"
+        className={cn(
+          'flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors',
+          isDragging
+            ? 'border-brand bg-brand/5'
+            : 'border-border bg-surface hover:border-slate-300 dark:hover:border-slate-700',
+        )}
         data-dragging={isDragging ? 'true' : 'false'}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -103,50 +110,61 @@ export function FileDrop({
           onChange={handleInputChange}
         />
 
-        <div className="file-drop-icon" aria-hidden="true">
-          <UploadIcon />
+        <div
+          className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full bg-brand/10 text-brand"
+          aria-hidden="true"
+        >
+          <Upload className="h-5 w-5" aria-hidden="true" />
         </div>
-        <p className="file-drop-title">{fa.collectionDetail.dropTitle}</p>
-        <p className="file-drop-subtitle">{fa.collectionDetail.dropSubtitle}</p>
+        <p className="m-0 text-sm font-semibold text-fg">{fa.collectionDetail.dropTitle}</p>
+        <p className="m-0 mt-1 mb-4 text-xs text-muted">{fa.collectionDetail.dropSubtitle}</p>
 
-        <button
+        <Button
           type="button"
-          className="btn btn-primary"
+          variant="primary"
           disabled={disabled || isUploading}
           onClick={() => inputRef.current?.click()}
         >
-          <UploadIcon />
+          <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{fa.collectionDetail.selectFileButton}</span>
-        </button>
+        </Button>
 
         {isUploading && (
-          <div style={{ marginBlockStart: '16px' }} aria-live="polite">
-            <span className="field-hint">
+          <div className="mt-4 w-full max-w-sm space-y-1.5" aria-live="polite">
+            <span className="block text-xs text-muted">
               {fa.collectionDetail.uploadingFile(selectedFileName ?? 'PDF', uploadProgress)}
             </span>
             <div
-              className="progress-track"
+              className="h-2 w-full overflow-hidden rounded-full bg-subtle"
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={uploadProgress}
             >
-              <div className="progress-fill" style={{ width: `${uploadProgress}%` }} />
+              <div
+                className="h-full rounded-full bg-brand transition-all duration-200"
+                style={{ width: `${uploadProgress}%` }}
+              />
             </div>
           </div>
         )}
       </div>
 
       {clientError && (
-        <div className="alert alert-error" role="alert">
-          <p className="alert-detail">{clientError}</p>
-          <button
+        <div
+          className="flex items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger"
+          role="alert"
+        >
+          <p className="m-0">{clientError}</p>
+          <Button
             type="button"
-            className="btn btn-ghost btn-sm"
+            variant="ghost"
+            size="sm"
+            className="text-danger hover:bg-danger/15"
             onClick={() => setClientError(null)}
           >
             {fa.common.close}
-          </button>
+          </Button>
         </div>
       )}
 
