@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
 import { tokenStorage } from '../auth/tokenStorage';
 import { ToastProvider } from '../components/Toast';
+import { TooltipProvider } from '../components/ui/Tooltip';
 import { fa } from '../i18n/fa';
 import { CollectionDetailPage } from '../pages/CollectionDetailPage';
+import { ThemeProvider } from '../theme/ThemeContext';
 
 const COLLECTION_ID = '11111111-1111-1111-1111-111111111111';
 const DOC_NEW_ID = '22222222-2222-2222-2222-222222222222';
@@ -22,17 +24,21 @@ function seedAuthSession() {
 
 function renderDetailPage() {
   return render(
-    <AuthProvider>
-      <ToastProvider>
-        <MemoryRouter initialEntries={[`/collections/${COLLECTION_ID}`]}>
-          <Routes>
-            <Route path="/collections/:id" element={<CollectionDetailPage />} />
-            <Route path="/collections" element={<div>Collections Index</div>} />
-            <Route path="/login" element={<div>Login Page</div>} />
-          </Routes>
-        </MemoryRouter>
-      </ToastProvider>
-    </AuthProvider>,
+    <ThemeProvider>
+      <TooltipProvider delayDuration={0}>
+        <AuthProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={[`/collections/${COLLECTION_ID}`]}>
+              <Routes>
+                <Route path="/collections/:id" element={<CollectionDetailPage />} />
+                <Route path="/collections" element={<div>Collections Index</div>} />
+                <Route path="/login" element={<div>Login Page</div>} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </AuthProvider>
+      </TooltipProvider>
+    </ThemeProvider>,
   );
 }
 

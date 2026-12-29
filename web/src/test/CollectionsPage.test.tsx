@@ -4,8 +4,10 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
 import { tokenStorage } from '../auth/tokenStorage';
+import { TooltipProvider } from '../components/ui/Tooltip';
 import { fa } from '../i18n/fa';
 import { CollectionsPage } from '../pages/CollectionsPage';
+import { ThemeProvider } from '../theme/ThemeContext';
 
 function seedAuth() {
   tokenStorage.setSession({
@@ -17,14 +19,18 @@ function seedAuth() {
 
 function renderCollections() {
   return render(
-    <AuthProvider>
-      <MemoryRouter initialEntries={['/collections']}>
-        <Routes>
-          <Route path="/collections" element={<CollectionsPage />} />
-          <Route path="/login" element={<div>Login Page</div>} />
-        </Routes>
-      </MemoryRouter>
-    </AuthProvider>,
+    <ThemeProvider>
+      <TooltipProvider delayDuration={0}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/collections']}>
+            <Routes>
+              <Route path="/collections" element={<CollectionsPage />} />
+              <Route path="/login" element={<div>Login Page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </TooltipProvider>
+    </ThemeProvider>,
   );
 }
 

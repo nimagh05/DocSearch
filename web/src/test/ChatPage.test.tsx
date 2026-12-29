@@ -7,8 +7,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
 import { tokenStorage } from '../auth/tokenStorage';
 import { ToastProvider } from '../components/Toast';
+import { TooltipProvider } from '../components/ui/Tooltip';
 import { fa } from '../i18n/fa';
 import { ChatPage } from '../pages/ChatPage';
+import { ThemeProvider } from '../theme/ThemeContext';
 
 const COL_1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const COL_2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -23,16 +25,20 @@ function seedAuth() {
 
 function renderChat(initialEntry = `/chat?collectionId=${COL_2}`) {
   return render(
-    <AuthProvider>
-      <ToastProvider>
-        <MemoryRouter initialEntries={[initialEntry]}>
-          <Routes>
-            <Route path="/chat" element={<ChatPage />} />
-            <Route path="/login" element={<div>Login Page</div>} />
-          </Routes>
-        </MemoryRouter>
-      </ToastProvider>
-    </AuthProvider>,
+    <ThemeProvider>
+      <TooltipProvider delayDuration={0}>
+        <AuthProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={[initialEntry]}>
+              <Routes>
+                <Route path="/chat" element={<ChatPage />} />
+                <Route path="/login" element={<div>Login Page</div>} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </AuthProvider>
+      </TooltipProvider>
+    </ThemeProvider>,
   );
 }
 
