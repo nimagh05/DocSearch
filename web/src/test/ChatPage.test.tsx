@@ -561,4 +561,108 @@ describe('ChatPage V2 streaming experience and RTL hygiene', () => {
     expect(within(drawer).getByText(fa.chat.mobileSidebarTitle)).toBeInTheDocument();
     expect(within(drawer).getByText('پرسش دفاع')).toBeInTheDocument();
   });
+
+  it('opens PdfPreviewDrawer at cited page when clicking "مشاهده در سند" on a SourceCard and revokes Object URL on close', async () => {
+    seedAuth();
+    const user = userEvent.setup();
+    const fetchedPdfUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({ id: 'u1', email: 'u1@uni.ac.ir', roles: ['User'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/collections')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: COL_1,
+                name: 'آیین‌نامه آموزشی',
+                description: null,
+                role: 'Viewer',
+                documentCount: 1,
+                createdAt: '2026-10-01T00:00:00Z',
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 100,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/conversations')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/api/v1/ask/stream')) {
+        return sseResponse([
+          `event: done\ndata: ${JSON.stringify({
+            conversationId: 'conv-preview',
+            answer: 'مطابق ماده ۱۲ سقف واحد ۲۰ است [1].',
+            notFound: false,
+            degraded: false,
+            sources: [
+              {
+                index: 1,
+                documentId: 'doc-91',
+                fileName: 'aein-91.pdf',
+                page: 12,
+                sectionTitle: 'ماده ۱۲',
+                snippet: 'حداکثر واحد مجاز در نیمسال ۲۰ واحد است.',
+                score: 0.91,
+              },
+            ],
+            embedRetrieveMs: 60,
+            llmMs: 120,
+          })}\n\n`,
+        ]);
+      }
+      if (url.includes('/api/v1/documents/doc-91/file')) {
+        fetchedPdfUrls.push(url);
+        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:chat-doc-91');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    renderChat('/chat');
+    await screen.findByLabelText('آیین‌نامه آموزشی');
+
+    await user.type(screen.getByLabelText(fa.chat.questionLabel), 'سقف واحد مجاز چیست؟');
+    await user.click(screen.getByRole('button', { name: fa.chat.sendButton }));
+
+    const previewBtn = await screen.findByRole('button', {
+      name: fa.chat.sourceCard.previewInDocument,
+    });
+    await user.click(previewBtn);
+
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText('aein-91.pdf')).toBeInTheDocument();
+    expect(within(drawer).getByText(fa.pdfPreview.pageBadge(12))).toBeInTheDocument();
+    expect(within(drawer).getByText('ماده ۱۲')).toBeInTheDocument();
+    expect(
+      within(drawer).getByText('حداکثر واحد مجاز در نیمسال ۲۰ واحد است.'),
+    ).toBeInTheDocument();
+
+    const iframe = await within(drawer).findByTitle(fa.pdfPreview.iframeTitle('aein-91.pdf', 12));
+    expect(iframe).toHaveAttribute('src', 'blob:chat-doc-91#page=12&view=FitH');
+    expect(fetchedPdfUrls).toEqual(['/api/v1/documents/doc-91/file?inline=true']);
+
+    await user.click(within(drawer).getByRole('button', { name: fa.common.close }));
+    await waitFor(() => {
+      expect(revokeSpy).toHaveBeenCalledWith('blob:chat-doc-91');
+    });
+  });
 });

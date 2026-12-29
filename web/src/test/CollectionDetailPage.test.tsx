@@ -821,4 +821,121 @@ describe('CollectionDetailPage', () => {
     expect(await within(membersRegion).findByText(fa.errors.ownerProtectedDemote)).toBeInTheDocument();
     expect(otherOwnerSelect).toHaveTextContent(fa.roles.Owner);
   });
+
+  it('shows inline preview icon button on Ready/Uploaded documents, hides on Failed, and opens PdfPreviewDrawer with ?inline=true', async () => {
+    seedAuthSession(['User']);
+    const user = userEvent.setup();
+    const fetchedPdfUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResponse({ id: 'viewer-1', email: 'viewer@uni.ac.ir', roles: ['User'] });
+      }
+      if (url.endsWith(`/api/v1/collections/${COLLECTION_ID}`)) {
+        return jsonResponse({
+          id: COLLECTION_ID,
+          name: 'مجموعه پیش‌نمایش',
+          description: null,
+          role: 'Viewer',
+          documentCount: 3,
+          createdAt: '2026-10-01T10:00:00Z',
+        });
+      }
+      if (url.includes(`/api/v1/collections/${COLLECTION_ID}/documents`)) {
+        return jsonResponse({
+          items: [
+            {
+              id: DOC_NEW_ID,
+              collectionId: COLLECTION_ID,
+              fileName: 'ready-doc.pdf',
+              sizeBytes: 1024,
+              status: 'Ready',
+              pageCount: 5,
+              createdAt: '2026-10-01T10:00:00Z',
+            },
+            {
+              id: DOC_SECOND_ID,
+              collectionId: COLLECTION_ID,
+              fileName: 'uploaded-doc.pdf',
+              sizeBytes: 2048,
+              status: 'Uploaded',
+              pageCount: null,
+              createdAt: '2026-10-01T10:01:00Z',
+            },
+            {
+              id: DOC_FAILED_ID,
+              collectionId: COLLECTION_ID,
+              fileName: 'failed-doc.pdf',
+              sizeBytes: 512,
+              status: 'Failed',
+              pageCount: null,
+              createdAt: '2026-10-01T10:02:00Z',
+            },
+          ],
+          total: 3,
+          page: 1,
+          pageSize: 20,
+        });
+      }
+      if (url.endsWith(`/api/v1/documents/${DOC_SECOND_ID}`)) {
+        return jsonResponse({
+          id: DOC_SECOND_ID,
+          collectionId: COLLECTION_ID,
+          fileName: 'uploaded-doc.pdf',
+          sizeBytes: 2048,
+          status: 'Uploaded',
+          errorMessage: null,
+          pageCount: null,
+          ocrPages: null,
+          chunkCount: 0,
+          createdAt: '2026-10-01T10:01:00Z',
+          processedAt: null,
+        });
+      }
+      if (url.includes(`/api/v1/documents/${DOC_NEW_ID}/file`)) {
+        fetchedPdfUrls.push(url);
+        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:col-preview-1');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    renderDetailPage();
+
+    const table = await screen.findByRole('table');
+    expect(
+      within(table).getByRole('button', { name: fa.pdfPreview.previewButtonLabel('ready-doc.pdf') }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole('button', {
+        name: fa.pdfPreview.previewButtonLabel('uploaded-doc.pdf'),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).queryByRole('button', {
+        name: fa.pdfPreview.previewButtonLabel('failed-doc.pdf'),
+      }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(table).getByRole('button', { name: fa.pdfPreview.previewButtonLabel('ready-doc.pdf') }),
+    );
+
+    const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText('ready-doc.pdf')).toBeInTheDocument();
+    const iframe = await within(drawer).findByTitle(fa.pdfPreview.iframeTitle('ready-doc.pdf', null));
+    expect(iframe).toHaveAttribute('src', 'blob:col-preview-1#view=FitH');
+    expect(fetchedPdfUrls).toEqual([`/api/v1/documents/${DOC_NEW_ID}/file?inline=true`]);
+
+    await user.click(within(drawer).getByRole('button', { name: fa.common.close }));
+    await waitFor(() => {
+      expect(revokeSpy).toHaveBeenCalledWith('blob:col-preview-1');
+    });
+  });
 });
