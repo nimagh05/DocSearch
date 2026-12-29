@@ -19,6 +19,7 @@ import type {
   RegisterResponse,
   ReindexJobResponse,
   UpdateCollectionRequest,
+  UpdateConversationRequest,
   UpsertMemberRequest,
 } from './types';
 
@@ -224,6 +225,22 @@ export const conversationsApi = {
     return apiRequest<ConversationMessageDto[]>(
       `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
       { signal },
+    );
+  },
+
+  rename(
+    conversationId: string,
+    title: string,
+    signal?: AbortSignal,
+  ): Promise<ConversationSummaryDto> {
+    const payload: UpdateConversationRequest = { title };
+    return apiRequest<ConversationSummaryDto>(
+      `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: 'PATCH',
+        body: payload,
+        signal,
+      },
     );
   },
 

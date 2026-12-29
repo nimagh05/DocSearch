@@ -10,6 +10,10 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): voi
   unauthorizedHandler = handler;
 }
 
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
+}
+
 export function getApiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (typeof configured === 'string' && configured.trim().length > 0) {
@@ -18,14 +22,14 @@ export function getApiBaseUrl(): string {
   return '';
 }
 
-function buildUrl(path: string): string {
+export function buildApiUrl(path: string): string {
   const base = getApiBaseUrl();
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${base}${normalizedPath}`;
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
   attachAuth?: boolean;
@@ -54,7 +58,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   let response: Response;
   try {
-    response = await fetch(buildUrl(path), {
+    response = await fetch(buildApiUrl(path), {
       method,
       headers,
       body: serializedBody,
@@ -107,7 +111,7 @@ export async function apiDownloadBlob(path: string, signal?: AbortSignal): Promi
 
   let response: Response;
   try {
-    response = await fetch(buildUrl(path), {
+    response = await fetch(buildApiUrl(path), {
       method: 'GET',
       headers,
       signal,
@@ -175,7 +179,7 @@ export function apiUploadFile<T>(
       signal.addEventListener('abort', handleAbort, { once: true });
     }
 
-    xhr.open('POST', buildUrl(path));
+    xhr.open('POST', buildApiUrl(path));
     xhr.setRequestHeader('Accept', 'application/json, application/problem+json');
 
     const token = tokenStorage.getAccessToken();
