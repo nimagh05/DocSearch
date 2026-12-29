@@ -164,9 +164,31 @@ public sealed record AnswerResult(
     long EmbedRetrieveMs = 0,
     long LlmMs = 0);
 
+public abstract record AskStreamEvent(string EventType);
+
+public sealed record AskStreamMetaEvent(
+    Guid? ConversationId,
+    IReadOnlyList<SourceCitation> Sources) : AskStreamEvent("meta");
+
+public sealed record AskStreamDeltaEvent(string Text) : AskStreamEvent("delta");
+
+public sealed record AskStreamDoneEvent(
+    Guid? ConversationId,
+    string? Answer,
+    bool NotFound,
+    bool Degraded,
+    IReadOnlyList<SourceCitation> Sources,
+    long EmbedRetrieveMs,
+    long LlmMs) : AskStreamEvent("done");
+
+public sealed record AskStreamErrorEvent(
+    string Code,
+    string Detail) : AskStreamEvent("error");
+
 public interface IRagService
 {
     Task<AnswerResult> AskAsync(AskRequest request, CancellationToken ct);
+    IAsyncEnumerable<AskStreamEvent> AskStreamAsync(AskRequest request, CancellationToken ct);
 }
 
 public interface IIngestionService

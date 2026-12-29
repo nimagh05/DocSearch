@@ -1,6 +1,8 @@
 using System.ClientModel;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DocSearch.Application.Abstractions;
@@ -56,10 +58,356 @@ public sealed partial class RagService : IRagService
 
     public async Task<AnswerResult> AskAsync(AskRequest request, CancellationToken ct)
     {
+        var stopwatch = Stopwatch.StartNew();
+        var prepared = await PrepareAskAsync(request, ct).ConfigureAwait(false);
+
+        if (prepared.EarlyResult is not null)
+        {
+            return await CompleteAndPersistAsync(
+                request,
+                prepared.EarlyResult,
+                prepared.EffectiveConversationId,
+                prepared.IsNewConversation,
+                prepared.EarlyNoAnswerReason,
+                prepared.Retrieval.Chunks.Count,
+                prepared.Retrieval.BestVectorScore,
+                new AskTimings(prepared.EmbedRetrieveMs, 0, prepared.RewriteMs),
+                stopwatch,
+                ct).ConfigureAwait(false);
+        }
+
+        var builtPrompt = prepared.BuiltPrompt!;
+        var (chatMessages, chatOptions) = BuildChatInvocation(builtPrompt);
+
+        // 6. Invoke LLM with Degraded Mode & Timeout Resilience
+        var chatTimeoutSeconds = _aiOptions.Value.Chat.TimeoutSeconds;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromSeconds(chatTimeoutSeconds));
+
+        string? rawLlmResponse = null;
+        var isDegraded = false;
+        var llmStopwatch = Stopwatch.StartNew();
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                var response = await _chatClient
+                    .GetResponseAsync(chatMessages, chatOptions, linkedCts.Token)
+                    .ConfigureAwait(false);
+
+                if (response.FinishReason == ChatFinishReason.Length)
+                {
+                    _logger.LogWarning("LLM response was truncated due to MaxOutputTokens limit (FinishReason=Length).");
+                }
+
+                rawLlmResponse = response.Text;
+                if (string.IsNullOrWhiteSpace(rawLlmResponse))
+                {
+                    _logger.LogWarning("Chat LLM provider returned empty or whitespace response. Falling back to degraded retrieval-only mode.");
+                    isDegraded = true;
+                }
+                break;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && IsDegradedException(ex, ct))
+            {
+                if (attempt == 1 && !linkedCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(200, linkedCts.Token).ConfigureAwait(false);
+                        continue;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Timeout on backoff delay -> proceed to fallback
+                    }
+                }
+
+                _logger.LogWarning(ex, "Chat LLM provider failed. Falling back to degraded retrieval-only mode.");
+                isDegraded = true;
+                break;
+            }
+        }
+
+        llmStopwatch.Stop();
+        var llmMs = llmStopwatch.ElapsedMilliseconds;
+
+        var (finalResult, noAnswerReason) = FinalizeAnswer(
+            rawLlmResponse,
+            isDegraded,
+            builtPrompt,
+            prepared.EffectiveConversationId,
+            prepared.EmbedRetrieveMs,
+            llmMs);
+
+        return await CompleteAndPersistAsync(
+            request,
+            finalResult,
+            prepared.EffectiveConversationId,
+            prepared.IsNewConversation,
+            noAnswerReason,
+            prepared.Retrieval.Chunks.Count,
+            prepared.Retrieval.BestVectorScore,
+            new AskTimings(prepared.EmbedRetrieveMs, llmMs, prepared.RewriteMs),
+            stopwatch,
+            ct).ConfigureAwait(false);
+    }
+
+    public async IAsyncEnumerable<AskStreamEvent> AskStreamAsync(
+        AskRequest request,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var prepared = await PrepareAskAsync(request, ct).ConfigureAwait(false);
+
+        if (prepared.EarlyResult is not null)
+        {
+            var persistedEarly = await CompleteAndPersistAsync(
+                request,
+                prepared.EarlyResult,
+                prepared.EffectiveConversationId,
+                prepared.IsNewConversation,
+                prepared.EarlyNoAnswerReason,
+                prepared.Retrieval.Chunks.Count,
+                prepared.Retrieval.BestVectorScore,
+                new AskTimings(prepared.EmbedRetrieveMs, 0, prepared.RewriteMs),
+                stopwatch,
+                ct).ConfigureAwait(false);
+
+            yield return new AskStreamDoneEvent(
+                ConversationId: persistedEarly.ConversationId,
+                Answer: persistedEarly.Answer,
+                NotFound: persistedEarly.NotFound,
+                Degraded: persistedEarly.Degraded,
+                Sources: persistedEarly.Sources,
+                EmbedRetrieveMs: persistedEarly.EmbedRetrieveMs,
+                LlmMs: persistedEarly.LlmMs);
+            yield break;
+        }
+
+        var builtPrompt = prepared.BuiltPrompt!;
+        yield return new AskStreamMetaEvent(
+            ConversationId: prepared.EffectiveConversationId,
+            Sources: FormatSources(builtPrompt.IncludedChunks));
+
+        var (chatMessages, chatOptions) = BuildChatInvocation(builtPrompt);
+        var chatTimeoutSeconds = _aiOptions.Value.Chat.TimeoutSeconds;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linkedCts.CancelAfter(TimeSpan.FromSeconds(chatTimeoutSeconds));
+
+        var accumulated = new StringBuilder();
+        var hasMeaningfulText = false;
+        var isDegraded = false;
+        var streamInterruptedAfterText = false;
+        var llmStopwatch = Stopwatch.StartNew();
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            accumulated.Clear();
+            IAsyncEnumerator<ChatResponseUpdate>? streamEnumerator = null;
+            var retryNeeded = false;
+
+            try
+            {
+                streamEnumerator = _chatClient
+                    .GetStreamingResponseAsync(chatMessages, chatOptions, linkedCts.Token)
+                    .GetAsyncEnumerator(linkedCts.Token);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && IsDegradedException(ex, ct))
+            {
+                if (attempt == 1 && !linkedCts.IsCancellationRequested)
+                {
+                    retryNeeded = true;
+                }
+                else
+                {
+                    _logger.LogWarning(ex, "Chat LLM streaming provider failed before emitting text. Falling back to degraded retrieval-only mode.");
+                    isDegraded = true;
+                }
+            }
+
+            if (streamEnumerator is not null)
+            {
+                try
+                {
+                    while (true)
+                    {
+                        ChatResponseUpdate update;
+                        try
+                        {
+                            var moved = await streamEnumerator.MoveNextAsync().ConfigureAwait(false);
+                            if (!moved)
+                            {
+                                break;
+                            }
+                            update = streamEnumerator.Current;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (!ct.IsCancellationRequested && IsDegradedException(ex, ct))
+                        {
+                            if (hasMeaningfulText)
+                            {
+                                _logger.LogWarning(ex, "Chat LLM stream interrupted after emitting text.");
+                                streamInterruptedAfterText = true;
+                            }
+                            else if (attempt == 1 && !linkedCts.IsCancellationRequested)
+                            {
+                                retryNeeded = true;
+                            }
+                            else
+                            {
+                                _logger.LogWarning(ex, "Chat LLM streaming provider failed before emitting text. Falling back to degraded retrieval-only mode.");
+                                isDegraded = true;
+                            }
+                            break;
+                        }
+
+                        if (update.FinishReason == ChatFinishReason.Length)
+                        {
+                            _logger.LogWarning("LLM streaming response was truncated due to MaxOutputTokens limit (FinishReason=Length).");
+                        }
+
+                        var deltaText = update.Text;
+                        if (string.IsNullOrEmpty(deltaText))
+                        {
+                            continue;
+                        }
+
+                        accumulated.Append(deltaText);
+                        if (!hasMeaningfulText)
+                        {
+                            if (string.IsNullOrWhiteSpace(deltaText))
+                            {
+                                continue;
+                            }
+                            hasMeaningfulText = true;
+                        }
+
+                        yield return new AskStreamDeltaEvent(deltaText);
+                    }
+                }
+                finally
+                {
+                    try
+                    {
+                        await streamEnumerator.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception disposeEx) when (!ct.IsCancellationRequested && IsDegradedException(disposeEx, ct))
+                    {
+                        _logger.LogDebug(disposeEx, "Ignored degraded exception while disposing LLM stream enumerator.");
+                    }
+                }
+            }
+
+            if (streamInterruptedAfterText || isDegraded || !retryNeeded)
+            {
+                break;
+            }
+
+            try
+            {
+                await Task.Delay(200, linkedCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogWarning("Chat LLM streaming retry backoff timed out. Falling back to degraded retrieval-only mode.");
+                isDegraded = true;
+                break;
+            }
+        }
+
+        llmStopwatch.Stop();
+        var llmMs = llmStopwatch.ElapsedMilliseconds;
+
+        if (streamInterruptedAfterText)
+        {
+            stopwatch.Stop();
+            _logger.LogWarning(
+                "AskStreamInterrupted: ElapsedMs={ElapsedMs}, RewriteMs={RewriteMs}, EmbedRetrieveMs={EmbedRetrieveMs}, LlmMs={LlmMs}, RetrievedCount={RetrievedCount}, BestScore={BestScore:F3}",
+                stopwatch.ElapsedMilliseconds,
+                prepared.RewriteMs,
+                prepared.EmbedRetrieveMs,
+                llmMs,
+                prepared.Retrieval.Chunks.Count,
+                prepared.Retrieval.BestVectorScore);
+
+            yield return new AskStreamErrorEvent(
+                Code: "llm.stream_interrupted",
+                Detail: "The response stream was interrupted before completion.");
+            yield break;
+        }
+
+        var rawResponse = isDegraded ? null : accumulated.ToString();
+        if (!isDegraded && string.IsNullOrWhiteSpace(rawResponse))
+        {
+            _logger.LogWarning("Chat LLM streaming provider returned empty or whitespace response. Falling back to degraded retrieval-only mode.");
+            isDegraded = true;
+        }
+
+        var (finalResult, noAnswerReason) = FinalizeAnswer(
+            rawResponse,
+            isDegraded,
+            builtPrompt,
+            prepared.EffectiveConversationId,
+            prepared.EmbedRetrieveMs,
+            llmMs);
+
+        var persisted = await CompleteAndPersistAsync(
+            request,
+            finalResult,
+            prepared.EffectiveConversationId,
+            prepared.IsNewConversation,
+            noAnswerReason,
+            prepared.Retrieval.Chunks.Count,
+            prepared.Retrieval.BestVectorScore,
+            new AskTimings(prepared.EmbedRetrieveMs, llmMs, prepared.RewriteMs),
+            stopwatch,
+            ct).ConfigureAwait(false);
+
+        yield return new AskStreamDoneEvent(
+            ConversationId: persisted.ConversationId,
+            Answer: persisted.Answer,
+            NotFound: persisted.NotFound,
+            Degraded: persisted.Degraded,
+            Sources: persisted.Sources,
+            EmbedRetrieveMs: persisted.EmbedRetrieveMs,
+            LlmMs: persisted.LlmMs);
+    }
+
+    private sealed record PreparedAsk(
+        Guid EffectiveConversationId,
+        bool IsNewConversation,
+        RetrievalResult Retrieval,
+        long EmbedRetrieveMs,
+        long RewriteMs,
+        BuiltPrompt? BuiltPrompt,
+        AnswerResult? EarlyResult,
+        NoAnswerReason EarlyNoAnswerReason);
+
+    private async Task<PreparedAsk> PrepareAskAsync(AskRequest request, CancellationToken ct)
+    {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Question);
-
-        var stopwatch = Stopwatch.StartNew();
 
         // 1. Enforce ACL across requested collections
         var readableCollectionIds = await _accessService
@@ -104,6 +452,9 @@ public sealed partial class RagService : IRagService
             }
         }
 
+        var isNewConversation = !request.ConversationId.HasValue;
+        var effectiveConversationId = request.ConversationId ?? Guid.CreateVersion7();
+
         // 2. Retrieve candidate chunks
         var embedRetrieveStopwatch = Stopwatch.StartNew();
         var retrieval = await _retriever
@@ -120,19 +471,19 @@ public sealed partial class RagService : IRagService
                 NotFound: true,
                 Degraded: false,
                 Sources: [],
-                ConversationId: request.ConversationId,
+                ConversationId: effectiveConversationId,
                 EmbedRetrieveMs: embedRetrieveMs,
                 LlmMs: 0);
 
-            return await CompleteAndPersistAsync(
-                request,
-                result,
-                NoAnswerReason.NoChunksRetrieved,
-                retrieval.Chunks.Count,
-                retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, 0, rewriteMs),
-                stopwatch,
-                ct).ConfigureAwait(false);
+            return new PreparedAsk(
+                effectiveConversationId,
+                isNewConversation,
+                retrieval,
+                embedRetrieveMs,
+                rewriteMs,
+                BuiltPrompt: null,
+                EarlyResult: result,
+                EarlyNoAnswerReason: NoAnswerReason.NoChunksRetrieved);
         }
 
         // 4. Pre-LLM Refusal Check: Low similarity
@@ -147,19 +498,19 @@ public sealed partial class RagService : IRagService
                 NotFound: true,
                 Degraded: false,
                 Sources: sources,
-                ConversationId: request.ConversationId,
+                ConversationId: effectiveConversationId,
                 EmbedRetrieveMs: embedRetrieveMs,
                 LlmMs: 0);
 
-            return await CompleteAndPersistAsync(
-                request,
-                result,
-                NoAnswerReason.LowSimilarity,
-                retrieval.Chunks.Count,
-                retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, 0, rewriteMs),
-                stopwatch,
-                ct).ConfigureAwait(false);
+            return new PreparedAsk(
+                effectiveConversationId,
+                isNewConversation,
+                retrieval,
+                embedRetrieveMs,
+                rewriteMs,
+                BuiltPrompt: null,
+                EarlyResult: result,
+                EarlyNoAnswerReason: NoAnswerReason.LowSimilarity);
         }
 
         // 5. Construct Prompt within context token budget
@@ -171,11 +522,19 @@ public sealed partial class RagService : IRagService
             history,
             _ragOptions.Value.HistoryMaxCharsPerMessage);
 
-        // 6. Invoke LLM with Degraded Mode & Timeout Resilience
-        var chatTimeoutSeconds = _aiOptions.Value.Chat.TimeoutSeconds;
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(TimeSpan.FromSeconds(chatTimeoutSeconds));
+        return new PreparedAsk(
+            effectiveConversationId,
+            isNewConversation,
+            retrieval,
+            embedRetrieveMs,
+            rewriteMs,
+            BuiltPrompt: builtPrompt,
+            EarlyResult: null,
+            EarlyNoAnswerReason: NoAnswerReason.None);
+    }
 
+    private (List<ChatMessage> Messages, ChatOptions Options) BuildChatInvocation(BuiltPrompt builtPrompt)
+    {
         var chatMessages = new List<ChatMessage>
         {
             new(ChatRole.System, builtPrompt.SystemPrompt),
@@ -188,114 +547,49 @@ public sealed partial class RagService : IRagService
             MaxOutputTokens = _aiOptions.Value.Chat.MaxOutputTokens
         };
 
-        string? rawLlmResponse = null;
-        var isDegraded = false;
-        var emptyResponse = false;
-        var llmStopwatch = Stopwatch.StartNew();
+        return (chatMessages, chatOptions);
+    }
 
-        for (var attempt = 1; attempt <= 2; attempt++)
+    private (AnswerResult Result, NoAnswerReason NoAnswerReason) FinalizeAnswer(
+        string? rawLlmResponse,
+        bool isDegraded,
+        BuiltPrompt builtPrompt,
+        Guid effectiveConversationId,
+        long embedRetrieveMs,
+        long llmMs)
+    {
+        if (isDegraded || string.IsNullOrWhiteSpace(rawLlmResponse))
         {
-            try
-            {
-                var response = await _chatClient
-                    .GetResponseAsync(chatMessages, chatOptions, linkedCts.Token)
-                    .ConfigureAwait(false);
-
-                if (response.FinishReason == ChatFinishReason.Length)
-                {
-                    _logger.LogWarning("LLM response was truncated due to MaxOutputTokens limit (FinishReason=Length).");
-                }
-
-                rawLlmResponse = response.Text;
-                if (string.IsNullOrWhiteSpace(rawLlmResponse))
-                {
-                    _logger.LogWarning("Chat LLM provider returned empty or whitespace response. Falling back to degraded retrieval-only mode.");
-                    emptyResponse = true;
-                }
-                break;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested && IsDegradedException(ex, ct))
-            {
-                if (attempt == 1 && !linkedCts.IsCancellationRequested)
-                {
-                    try
-                    {
-                        await Task.Delay(200, linkedCts.Token).ConfigureAwait(false);
-                        continue;
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Timeout on backoff delay -> proceed to fallback
-                    }
-                }
-
-                _logger.LogWarning(ex, "Chat LLM provider failed. Falling back to degraded retrieval-only mode.");
-                isDegraded = true;
-                break;
-            }
-        }
-
-        llmStopwatch.Stop();
-        var llmMs = llmStopwatch.ElapsedMilliseconds;
-
-        if (isDegraded || emptyResponse || string.IsNullOrWhiteSpace(rawLlmResponse))
-        {
-            var degradedResult = new AnswerResult(
+            return (new AnswerResult(
                 Answer: null,
                 NotFound: false,
                 Degraded: true,
                 Sources: FormatSources(builtPrompt.IncludedChunks),
-                ConversationId: request.ConversationId,
+                ConversationId: effectiveConversationId,
                 EmbedRetrieveMs: embedRetrieveMs,
-                LlmMs: llmMs);
-
-            return await CompleteAndPersistAsync(
-                request,
-                degradedResult,
-                NoAnswerReason.None,
-                retrieval.Chunks.Count,
-                retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
-                stopwatch,
-                ct).ConfigureAwait(false);
+                LlmMs: llmMs),
+                NoAnswerReason.None);
         }
 
-        // 7. Post-LLM Self-Refusal Check
+        // Post-LLM Self-Refusal Check
         if (IsModelRefusal(rawLlmResponse))
         {
             var sources = _ragOptions.Value.ReturnSourcesWhenNotFound
                 ? FormatSources(builtPrompt.IncludedChunks)
                 : (IReadOnlyList<SourceCitation>)[];
 
-            var refusalResult = new AnswerResult(
+            return (new AnswerResult(
                 Answer: RagConstants.PersianRefusalSentence,
                 NotFound: true,
                 Degraded: false,
                 Sources: sources,
-                ConversationId: request.ConversationId,
+                ConversationId: effectiveConversationId,
                 EmbedRetrieveMs: embedRetrieveMs,
-                LlmMs: llmMs);
-
-            return await CompleteAndPersistAsync(
-                request,
-                refusalResult,
-                NoAnswerReason.ModelRefusal,
-                retrieval.Chunks.Count,
-                retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
-                stopwatch,
-                ct).ConfigureAwait(false);
+                LlmMs: llmMs),
+                NoAnswerReason.ModelRefusal);
         }
 
-        // 8. Citation Extraction & Validation
+        // Citation Extraction & Validation
         var citationResult = _citationParser.ParseAndValidate(rawLlmResponse, builtPrompt.IncludedChunks);
         IReadOnlyList<SourceCitation> finalSources;
         var finalAnswer = citationResult.CleanedAnswer;
@@ -310,24 +604,15 @@ public sealed partial class RagService : IRagService
             finalSources = citationResult.Sources;
         }
 
-        var finalResult = new AnswerResult(
+        return (new AnswerResult(
             Answer: finalAnswer,
             NotFound: false,
             Degraded: false,
             Sources: finalSources,
-            ConversationId: request.ConversationId,
+            ConversationId: effectiveConversationId,
             EmbedRetrieveMs: embedRetrieveMs,
-            LlmMs: llmMs);
-
-        return await CompleteAndPersistAsync(
-            request,
-            finalResult,
-            NoAnswerReason.None,
-            retrieval.Chunks.Count,
-            retrieval.BestVectorScore,
-            new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
-            stopwatch,
-            ct).ConfigureAwait(false);
+            LlmMs: llmMs),
+            NoAnswerReason.None);
     }
 
     private const int _queryRewriteMaxOutputTokens = 160;
@@ -572,6 +857,8 @@ public sealed partial class RagService : IRagService
     private async Task<AnswerResult> CompleteAndPersistAsync(
         AskRequest request,
         AnswerResult result,
+        Guid effectiveConvId,
+        bool isNewConversation,
         NoAnswerReason noAnswerReason,
         int retrievedCount,
         double bestScore,
@@ -579,11 +866,9 @@ public sealed partial class RagService : IRagService
         Stopwatch stopwatch,
         CancellationToken ct)
     {
-        var effectiveConvId = request.ConversationId;
-
         try
         {
-            if (!effectiveConvId.HasValue)
+            if (isNewConversation)
             {
                 var title = request.Question.Length <= 60
                     ? request.Question
@@ -591,20 +876,19 @@ public sealed partial class RagService : IRagService
 
                 var newConv = new Conversation
                 {
-                    Id = Guid.CreateVersion7(),
+                    Id = effectiveConvId,
                     UserId = request.UserId,
                     Title = title,
                     CreatedAt = DateTimeOffset.UtcNow
                 };
 
                 await _dbContext.Conversations.AddAsync(newConv, ct).ConfigureAwait(false);
-                effectiveConvId = newConv.Id;
             }
 
             var userMsg = new Message
             {
                 Id = Guid.CreateVersion7(),
-                ConversationId = effectiveConvId.Value,
+                ConversationId = effectiveConvId,
                 Role = MessageRole.User,
                 Content = request.Question,
                 CreatedAt = DateTimeOffset.UtcNow
@@ -613,7 +897,7 @@ public sealed partial class RagService : IRagService
             var assistantMsg = new Message
             {
                 Id = Guid.CreateVersion7(),
-                ConversationId = effectiveConvId.Value,
+                ConversationId = effectiveConvId,
                 Role = MessageRole.Assistant,
                 Content = result.Answer ?? string.Empty,
                 SourcesJson = result.Sources.Count > 0 ? JsonSerializer.Serialize(result.Sources) : null,
