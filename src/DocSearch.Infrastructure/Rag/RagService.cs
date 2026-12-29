@@ -72,6 +72,10 @@ public sealed partial class RagService : IRagService
         }
 
         // 1.5 Early Conversation Ownership Check: ensure conversation exists and belongs to requesting user
+        IReadOnlyList<ConversationHistoryMessage> history = [];
+        var retrievalQuery = request.Question;
+        long rewriteMs = 0;
+
         if (request.ConversationId.HasValue)
         {
             var convExists = await _dbContext.Conversations
@@ -82,12 +86,28 @@ public sealed partial class RagService : IRagService
             {
                 throw new NotFoundException("Conversation was not found.");
             }
+
+            if (_ragOptions.Value.MaxHistoryTurns > 0)
+            {
+                history = await LoadConversationHistoryAsync(
+                    request.ConversationId.Value,
+                    _ragOptions.Value.MaxHistoryTurns,
+                    ct).ConfigureAwait(false);
+
+                if (history.Count > 0 && _ragOptions.Value.EnableQueryRewrite)
+                {
+                    (retrievalQuery, rewriteMs) = await TryRewriteQuestionAsync(
+                        request.Question,
+                        history,
+                        ct).ConfigureAwait(false);
+                }
+            }
         }
 
         // 2. Retrieve candidate chunks
         var embedRetrieveStopwatch = Stopwatch.StartNew();
         var retrieval = await _retriever
-            .RetrieveAsync(request.Question, readableCollectionIds, request.TopK, ct)
+            .RetrieveAsync(retrievalQuery, readableCollectionIds, request.TopK, ct)
             .ConfigureAwait(false);
         embedRetrieveStopwatch.Stop();
         var embedRetrieveMs = embedRetrieveStopwatch.ElapsedMilliseconds;
@@ -110,7 +130,7 @@ public sealed partial class RagService : IRagService
                 NoAnswerReason.NoChunksRetrieved,
                 retrieval.Chunks.Count,
                 retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, 0),
+                new AskTimings(embedRetrieveMs, 0, rewriteMs),
                 stopwatch,
                 ct).ConfigureAwait(false);
         }
@@ -137,7 +157,7 @@ public sealed partial class RagService : IRagService
                 NoAnswerReason.LowSimilarity,
                 retrieval.Chunks.Count,
                 retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, 0),
+                new AskTimings(embedRetrieveMs, 0, rewriteMs),
                 stopwatch,
                 ct).ConfigureAwait(false);
         }
@@ -147,7 +167,9 @@ public sealed partial class RagService : IRagService
             request.Question,
             retrieval.Chunks,
             _ragOptions.Value.MaxContextTokens,
-            _ragOptions.Value.PromptVersion);
+            _ragOptions.Value.PromptVersion,
+            history,
+            _ragOptions.Value.HistoryMaxCharsPerMessage);
 
         // 6. Invoke LLM with Degraded Mode & Timeout Resilience
         var chatTimeoutSeconds = _aiOptions.Value.Chat.TimeoutSeconds;
@@ -241,7 +263,7 @@ public sealed partial class RagService : IRagService
                 NoAnswerReason.None,
                 retrieval.Chunks.Count,
                 retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, llmMs),
+                new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
                 stopwatch,
                 ct).ConfigureAwait(false);
         }
@@ -268,7 +290,7 @@ public sealed partial class RagService : IRagService
                 NoAnswerReason.ModelRefusal,
                 retrieval.Chunks.Count,
                 retrieval.BestVectorScore,
-                new AskTimings(embedRetrieveMs, llmMs),
+                new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
                 stopwatch,
                 ct).ConfigureAwait(false);
         }
@@ -303,12 +325,154 @@ public sealed partial class RagService : IRagService
             NoAnswerReason.None,
             retrieval.Chunks.Count,
             retrieval.BestVectorScore,
-            new AskTimings(embedRetrieveMs, llmMs),
+            new AskTimings(embedRetrieveMs, llmMs, rewriteMs),
             stopwatch,
             ct).ConfigureAwait(false);
     }
 
-    private readonly record struct AskTimings(long EmbedRetrieveMs, long LlmMs);
+    private const int _queryRewriteMaxOutputTokens = 160;
+    private const int _minRewrittenQuestionLength = 3;
+    private const int _maxRewrittenQuestionLength = 500;
+    private static readonly char[] _rewriteQuoteTrimChars = ['"', '\'', '«', '»', '`'];
+
+    private readonly record struct AskTimings(long EmbedRetrieveMs, long LlmMs, long RewriteMs = 0);
+
+    private async Task<IReadOnlyList<ConversationHistoryMessage>> LoadConversationHistoryAsync(
+        Guid conversationId,
+        int maxHistoryTurns,
+        CancellationToken ct)
+    {
+        var maxMessages = maxHistoryTurns * 2;
+        var recentMessages = await _dbContext.Messages
+            .AsNoTracking()
+            .Where(m => m.ConversationId == conversationId && !m.Degraded)
+            .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Id)
+            .Take(maxMessages)
+            .Select(m => new ConversationHistoryMessage(m.Role, m.Content))
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        recentMessages.Reverse();
+        return recentMessages;
+    }
+
+    private async Task<(string RetrievalQuery, long RewriteMs)> TryRewriteQuestionAsync(
+        string question,
+        IReadOnlyList<ConversationHistoryMessage> history,
+        CancellationToken ct)
+    {
+        var rewritePrompt = _promptBuilder.BuildRewritePrompt(
+            question,
+            history,
+            _ragOptions.Value.HistoryMaxCharsPerMessage,
+            promptVersion: "v1");
+
+        if (string.IsNullOrWhiteSpace(rewritePrompt.SystemPrompt) ||
+            !rewritePrompt.UserPrompt.Contains("CONVERSATION_HISTORY:", StringComparison.Ordinal))
+        {
+            return (question, 0);
+        }
+
+        var rewriteStopwatch = Stopwatch.StartNew();
+        var timeoutSeconds = Math.Min(
+            _ragOptions.Value.QueryRewriteTimeoutSeconds,
+            _aiOptions.Value.Chat.TimeoutSeconds);
+
+        using var rewriteCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        rewriteCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+        var rewriteMessages = new List<ChatMessage>
+        {
+            new(ChatRole.System, rewritePrompt.SystemPrompt),
+            new(ChatRole.User, rewritePrompt.UserPrompt)
+        };
+
+        var rewriteOptions = new ChatOptions
+        {
+            Temperature = 0f,
+            MaxOutputTokens = _queryRewriteMaxOutputTokens
+        };
+
+        try
+        {
+            var response = await _chatClient
+                .GetResponseAsync(rewriteMessages, rewriteOptions, rewriteCts.Token)
+                .ConfigureAwait(false);
+
+            rewriteStopwatch.Stop();
+            var sanitized = SanitizeRewrittenQuestion(response.Text);
+            if (sanitized is null)
+            {
+                _logger.LogInformation(
+                    "QueryRewriteCompleted: Rewritten={Rewritten}, Fallback={Fallback}, ElapsedMs={ElapsedMs}, HistoryCount={HistoryCount}, Reason={Reason}",
+                    false,
+                    true,
+                    rewriteStopwatch.ElapsedMilliseconds,
+                    history.Count,
+                    "InvalidOrRefusalOutput");
+                return (question, rewriteStopwatch.ElapsedMilliseconds);
+            }
+
+            var changed = !string.Equals(
+                sanitized,
+                question.Trim(),
+                StringComparison.Ordinal);
+
+            _logger.LogInformation(
+                "QueryRewriteCompleted: Rewritten={Rewritten}, Fallback={Fallback}, ElapsedMs={ElapsedMs}, HistoryCount={HistoryCount}, Reason={Reason}",
+                changed,
+                false,
+                rewriteStopwatch.ElapsedMilliseconds,
+                history.Count,
+                changed ? "Rewritten" : "Unchanged");
+
+            return (sanitized, rewriteStopwatch.ElapsedMilliseconds);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            rewriteStopwatch.Stop();
+            var reason = rewriteCts.IsCancellationRequested ? "Timeout" : ex.GetType().Name;
+            _logger.LogWarning(
+                "QueryRewriteFallback: Reason={Reason}, ElapsedMs={ElapsedMs}, HistoryCount={HistoryCount}",
+                reason,
+                rewriteStopwatch.ElapsedMilliseconds,
+                history.Count);
+            return (question, rewriteStopwatch.ElapsedMilliseconds);
+        }
+    }
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRunRegex();
+
+    internal string? SanitizeRewrittenQuestion(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var collapsed = WhitespaceRunRegex().Replace(raw.Trim(), " ");
+        var trimmed = collapsed.Trim(_rewriteQuoteTrimChars).Trim();
+
+        if (trimmed.Length < _minRewrittenQuestionLength || trimmed.Length > _maxRewrittenQuestionLength)
+        {
+            return null;
+        }
+
+        var normalized = _textNormalizer.NormalizeForSearch(trimmed);
+        var normalizedRefusal = _textNormalizer.NormalizeForSearch(RagConstants.PersianRefusalCorePhrase);
+        if (normalized.Contains(normalizedRefusal, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return trimmed;
+    }
 
     internal static bool IsDegradedException(Exception ex, CancellationToken callerCt)
     {
@@ -474,8 +638,9 @@ public sealed partial class RagService : IRagService
         stopwatch.Stop();
 
         _logger.LogInformation(
-            "AskCompleted: ElapsedMs={ElapsedMs}, EmbedRetrieveMs={EmbedRetrieveMs}, LlmMs={LlmMs}, RetrievedCount={RetrievedCount}, BestScore={BestScore:F3}, NotFound={NotFound}, Degraded={Degraded}, NoAnswerReason={NoAnswerReason}",
+            "AskCompleted: ElapsedMs={ElapsedMs}, RewriteMs={RewriteMs}, EmbedRetrieveMs={EmbedRetrieveMs}, LlmMs={LlmMs}, RetrievedCount={RetrievedCount}, BestScore={BestScore:F3}, NotFound={NotFound}, Degraded={Degraded}, NoAnswerReason={NoAnswerReason}",
             stopwatch.ElapsedMilliseconds,
+            timings.RewriteMs,
             timings.EmbedRetrieveMs,
             timings.LlmMs,
             retrievedCount,

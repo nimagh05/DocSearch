@@ -137,6 +137,8 @@ public interface IRetriever
         => RetrieveAsync(question, collectionIds, topK, ct);
 }
 
+public sealed record ConversationHistoryMessage(MessageRole Role, string Content);
+
 public sealed record AskRequest(
     string UserId,
     string Question,
