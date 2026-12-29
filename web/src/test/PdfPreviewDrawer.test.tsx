@@ -20,7 +20,7 @@ function seedAuth() {
 }
 
 function pdfResponse(content = '%PDF-1.4 sample'): Response {
-  return new Response(new Blob([content], { type: 'application/pdf' }), {
+  return new Response(new TextEncoder().encode(content), {
     status: 200,
     headers: { 'Content-Type': 'application/pdf' },
   });
@@ -274,5 +274,62 @@ describe('PdfPreviewDrawer', () => {
 
     unmount();
     expect(revokeSpy).toHaveBeenCalledWith('blob:action-1');
+  });
+
+  it('rejects empty (0-byte / 204) and non-PDF payloads with localized ErrorAlert, skips Object URL creation, and exposes retry/download/open fallbacks', async () => {
+    seedAuth();
+    const user = userEvent.setup();
+    let callCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(null, { status: 204 });
+      }
+      if (callCount === 2) {
+        return new Response('<html>not a pdf</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      return pdfResponse('%PDF-1.4 recovered');
+    });
+
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:recovered-ok');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const { unmount } = render(
+      <PdfPreviewDrawer
+        target={{ documentId: DOC_1, fileName: 'broken.pdf', page: 2 }}
+        onOpenChange={() => {}}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(fa.pdfPreview.emptyPdfError)).toBeInTheDocument();
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    expect(within(dialog).queryByTitle(/broken\.pdf/)).not.toBeInTheDocument();
+    expect(within(dialog).getAllByRole('button', { name: fa.pdfPreview.downloadPdf }).length).toBe(
+      2,
+    );
+    expect(within(dialog).getAllByRole('button', { name: fa.pdfPreview.openInNewTab }).length).toBe(
+      2,
+    );
+
+    // Retry -> receives HTML non-PDF body
+    await user.click(within(dialog).getByRole('button', { name: fa.common.retry }));
+    expect(await within(dialog).findByText(fa.pdfPreview.invalidPdfError)).toBeInTheDocument();
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
+
+    // Retry again -> receives valid %PDF- bytes
+    await user.click(within(dialog).getByRole('button', { name: fa.common.retry }));
+    const iframe = await within(dialog).findByTitle(fa.pdfPreview.iframeTitle('broken.pdf', 2));
+    expect(iframe).toHaveAttribute('src', 'blob:recovered-ok#page=2&view=FitH');
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:recovered-ok');
   });
 });

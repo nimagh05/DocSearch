@@ -77,6 +77,7 @@ export const fa = {
     loginTitle: 'ورود به حساب کاربری',
     registerTitle: 'ایجاد حساب کاربری',
     subtitle: 'برای دسترسی به مجموعه اسناد و سامانه پرسش و پاسخ وارد شوید.',
+    registerSubtitle: 'برای ایجاد حساب کاربری و دسترسی به مجموعه اسناد، اطلاعات زیر را تکمیل کنید.',
     emailLabel: 'ایمیل',
     emailPlaceholder: 'name@university.ac.ir',
     passwordLabel: 'رمز عبور',
@@ -454,6 +455,10 @@ export const fa = {
     openInNewTab: 'باز کردن در تب جدید',
     downloadPdf: 'دانلود PDF',
     loading: 'در حال دریافت و آماده‌سازی سند PDF...',
+    emptyPdfError:
+      'فایل دریافت‌شده خالی است (۰ بایت). ممکن است ابزارهای مدیریت دانلود درخواست پیش‌نمایش را متوقف کرده باشند. از گزینه‌های دانلود یا باز کردن در تب جدید استفاده کنید.',
+    invalidPdfError:
+      'پاسخ دریافت‌شده یک فایل PDF معتبر نیست. می‌توانید دوباره تلاش کنید یا فایل را مستقیم دانلود کنید.',
     previewShort: 'پیش‌نمایش',
     previewButtonLabel: (fileName: string) => `پیش‌نمایش ${fileName}`,
     iframeTitle: (fileName: string, page: number | null) =>
@@ -507,6 +512,12 @@ export const fa = {
       embeddingModel: 'مدل بردارسازی',
       chatProvider: 'ارائه‌دهنده چت',
       ocrMode: 'حالت OCR',
+      ocrModes: {
+        Off: 'غیرفعال',
+        Never: 'هرگز',
+        Defective: 'صفحات معیوب',
+        Always: 'همیشه',
+      } as Record<string, string>,
       statusCountAria: (label: string, count: number) =>
         `${label}: ${formatPersianNumber(count)}`,
     },
@@ -530,8 +541,12 @@ export const fa = {
       emptyDescription: 'برای بازسازی بردارهای جستجوی یک مجموعه، آن را انتخاب کرده و روی «شروع بازنمایه» کلیک کنید.',
       chunkProgress: (done: number, total: number, percent: number) =>
         `${formatPersianNumber(done)} / ${formatPersianNumber(total)} قطعه (${formatPersianNumber(percent)}٪)`,
+      noChunksLabel: 'بدون قطعه',
+      noChunksCompletedLabel: 'بدون قطعه (به‌روز)',
       progressAriaLabel: (collectionName: string, done: number, total: number) =>
         `پیشرفت بازنمایه‌سازی ${collectionName}: ${formatPersianNumber(done)} از ${formatPersianNumber(total)} قطعه`,
+      noChunksProgressAriaLabel: (collectionName: string, label: string) =>
+        `پیشرفت بازنمایه‌سازی ${collectionName}: ${label}`,
       notFinished: '—',
       errorToggle: 'مشاهده خطا',
       statuses: {

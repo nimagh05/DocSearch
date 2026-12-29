@@ -212,4 +212,56 @@ describe('CitationRenderer (V2 react-markdown + remark-gfm)', () => {
     expect(writeTextMock).toHaveBeenCalledWith('const value = items[1];');
     expect(await screen.findByText(fa.chat.codeCopiedToast)).toBeInTheDocument();
   });
+
+  it('normalizes pipe tables without a preceding blank line and single-newline ordered/unordered lists outside code fences', () => {
+    const markdown = [
+      'خلاصه مقررات:',
+      '| بند | مقدار |',
+      '| --- | --- |',
+      '| واحد | ۲۰ [1] |',
+      'موارد ترتیبی:',
+      '2. دومین مورد [1]',
+      '3. سومین مورد [2]',
+      'شروع از یک:',
+      '1. اول',
+      '2. دوم',
+      'موارد گلوله‌ای:',
+      '- مورد خط‌تیره',
+      '* مورد ستاره',
+      '```md',
+      'متن:',
+      '| خام | جدول |',
+      '| --- | --- |',
+      '2. داخل کد',
+      '```',
+    ].join('\n');
+
+    const { container } = render(
+      <ToastProvider>
+        <CitationRenderer
+          text={markdown}
+          sources={sampleSources}
+          activeSourceIndex={null}
+          onSelectSource={vi.fn()}
+        />
+      </ToastProvider>,
+    );
+
+    const tables = container.querySelectorAll('table');
+    expect(tables).toHaveLength(1);
+    expect(tables[0].querySelectorAll('tbody tr')).toHaveLength(1);
+
+    const orderedLists = container.querySelectorAll('ol');
+    expect(orderedLists).toHaveLength(2);
+    expect(orderedLists[0].querySelectorAll('li')).toHaveLength(2);
+    expect(orderedLists[1].querySelectorAll('li')).toHaveLength(2);
+
+    const unorderedLists = container.querySelectorAll('ul');
+    expect(unorderedLists.length).toBeGreaterThanOrEqual(1);
+    expect(container.querySelectorAll('ul li')).toHaveLength(2);
+
+    const codeText = container.querySelector('pre code')?.textContent ?? '';
+    expect(codeText).toContain('| خام | جدول |');
+    expect(codeText).toContain('2. داخل کد');
+  });
 });

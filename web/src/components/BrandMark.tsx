@@ -21,14 +21,11 @@ export function BrandMark({ compact = false, className }: BrandMarkProps) {
       >
         <FileSearch className={compact ? 'h-5 w-5' : 'h-5.5 w-5.5'} strokeWidth={2} />
       </span>
-      <span className="flex min-w-0 flex-col leading-tight">
+      <span className="flex min-w-0 flex-col text-start leading-tight">
         <span className="truncate text-sm font-bold text-fg sm:text-base">{fa.appName}</span>
-        <bdi
-          dir="ltr"
-          className="text-start font-mono text-[11px] font-medium tracking-wide text-muted"
-        >
-          {fa.nav.brandMark}
-        </bdi>
+        <span className="text-start font-mono text-[11px] font-medium tracking-wide text-muted">
+          <bdi dir="ltr">{fa.nav.brandMark}</bdi>
+        </span>
       </span>
     </span>
   );

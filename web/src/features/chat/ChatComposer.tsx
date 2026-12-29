@@ -140,6 +140,7 @@ export function ChatComposer({
           <textarea
             ref={resolvedRef}
             id={questionId}
+            name="question"
             rows={2}
             dir={getComposerDirection(value)}
             maxLength={MAX_QUESTION_LENGTH}

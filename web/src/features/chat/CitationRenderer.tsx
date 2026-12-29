@@ -37,17 +37,161 @@ const CitationContext = createContext<CitationContextValue>({
 
 const BRACKET_PATTERN = /\[(\d+(?:\s*[,،]\s*\d+)*)\]/g;
 
-function normalizeInlineColonBullets(markdown: string): string {
-  // Normalize compact ": * **term:**" sequences only outside fenced code blocks.
-  const segments = markdown.split(/(```[\s\S]*?```)/g);
-  return segments
-    .map((segment, index) => {
-      if (index % 2 === 1) {
-        return segment;
+function isTableDelimiterLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|') || !/^\|?[\s:\-|]+\|?$/.test(trimmed)) {
+    return false;
+  }
+  const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+  const cells = inner.split('|');
+  return cells.length >= 1 && cells.every((cell) => /^:?-{1,}:?$/.test(cell.trim()));
+}
+
+function isTableHeaderLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes('|')) {
+    return false;
+  }
+  return !isTableDelimiterLine(trimmed);
+}
+
+function getListItemMeta(line: string): { kind: 'ul' | 'ol'; indent: number } | null {
+  const unordered = line.match(/^(\s*)[-*+]\s+/);
+  if (unordered) {
+    return { kind: 'ul', indent: unordered[1].length };
+  }
+  const ordered = line.match(/^(\s*)\d+\.\s+/);
+  if (ordered) {
+    return { kind: 'ol', indent: ordered[1].length };
+  }
+  return null;
+}
+
+function normalizeMarkdownBlocks(markdown: string): string {
+  const rawLines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const expandedLines: Array<{ text: string; inFence: boolean }> = [];
+
+  let activeFenceChar: '`' | '~' | null = null;
+  let activeFenceLen = 0;
+
+  for (const rawLine of rawLines) {
+    const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const markerChar = marker[0] as '`' | '~';
+      if (activeFenceChar === null) {
+        activeFenceChar = markerChar;
+        activeFenceLen = marker.length;
+        expandedLines.push({ text: rawLine, inFence: true });
+        continue;
       }
-      return segment.replace(/([:：])\s+\*\s+(?=\*\*)/g, '$1\n* ');
-    })
-    .join('');
+      if (
+        markerChar === activeFenceChar &&
+        marker.length >= activeFenceLen &&
+        rawLine.trim().slice(marker.length).trim() === ''
+      ) {
+        expandedLines.push({ text: rawLine, inFence: true });
+        activeFenceChar = null;
+        activeFenceLen = 0;
+        continue;
+      }
+    }
+
+    if (activeFenceChar !== null) {
+      expandedLines.push({ text: rawLine, inFence: true });
+      continue;
+    }
+
+    // Normalize compact ": * **term:**" sequences only outside fenced code blocks.
+    const splitLine = rawLine.replace(/([:：])\s+\*\s+(?=\*\*)/g, '$1\n* ').split('\n');
+    for (const part of splitLine) {
+      expandedLines.push({ text: part, inFence: false });
+    }
+  }
+
+  const output: string[] = [];
+  let inPipeTable = false;
+
+  for (let i = 0; i < expandedLines.length; i++) {
+    const current = expandedLines[i];
+    if (current.inFence) {
+      inPipeTable = false;
+      output.push(current.text);
+      continue;
+    }
+
+    const prevLine = output.length > 0 ? output[output.length - 1] : '';
+    const prevIsBlank = prevLine.trim() === '';
+    const prevEntry = i > 0 ? expandedLines[i - 1] : null;
+    const prevIsFence = Boolean(prevEntry?.inFence);
+    const currentIsBlank = current.text.trim() === '';
+
+    if (currentIsBlank) {
+      inPipeTable = false;
+      output.push(current.text);
+      continue;
+    }
+
+    // Close an active GFM pipe table before a non-table line so prose/headings aren't absorbed as table rows.
+    if (inPipeTable && !current.text.includes('|')) {
+      output.push('');
+      inPipeTable = false;
+    }
+
+    // Separate unindented prose lead-ins (ending with ":" / "：") from a preceding list item
+    // so CommonMark lazy continuation doesn't swallow the next list's heading.
+    if (
+      !prevIsBlank &&
+      !prevIsFence &&
+      getListItemMeta(prevLine) !== null &&
+      !getListItemMeta(current.text) &&
+      !/^\s{2,}/.test(current.text) &&
+      /[:：]\s*$/.test(current.text)
+    ) {
+      output.push('');
+    }
+
+    // Ensure GFM pipe tables lacking a preceding blank line are separated cleanly.
+    const nextEntry = i + 1 < expandedLines.length ? expandedLines[i + 1] : null;
+    const startsPipeTable =
+      !inPipeTable &&
+      !prevIsFence &&
+      isTableHeaderLine(current.text) &&
+      nextEntry !== null &&
+      !nextEntry.inFence &&
+      isTableDelimiterLine(nextEntry.text);
+
+    if (startsPipeTable) {
+      if (!prevIsBlank && output.length > 0) {
+        output.push('');
+      }
+      inPipeTable = true;
+      output.push(current.text);
+      continue;
+    }
+
+    // Ensure single-newline ordered/unordered lists start a proper Markdown list block.
+    const currentList = getListItemMeta(current.text);
+    const effectivePrevLine = output.length > 0 ? output[output.length - 1] : '';
+    const effectivePrevIsBlank = effectivePrevLine.trim() === '';
+    if (currentList && !effectivePrevIsBlank && !prevIsFence) {
+      const prevList = getListItemMeta(effectivePrevLine);
+      const prevIsBlockquote = /^\s*>/.test(effectivePrevLine);
+      const needsBlankLine =
+        (!prevList && !prevIsBlockquote) ||
+        (prevList !== null &&
+          prevList.kind !== currentList.kind &&
+          prevList.indent === currentList.indent);
+
+      if (needsBlankLine) {
+        output.push('');
+      }
+    }
+
+    output.push(current.text);
+  }
+
+  return output.join('\n');
 }
 
 function renderCitationsInSegment(
@@ -480,7 +624,7 @@ export function CitationRenderer({
   );
 
   const normalizedMarkdown = useMemo(
-    () => normalizeInlineColonBullets(text),
+    () => normalizeMarkdownBlocks(text),
     [text],
   );
 

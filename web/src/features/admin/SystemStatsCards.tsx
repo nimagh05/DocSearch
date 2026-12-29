@@ -188,9 +188,15 @@ export function SystemStatsCards({
               <Badge variant="neutral">
                 <ScanText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{fa.admin.stats.ocrMode}:</span>
-                <bdi dir="ltr" className="font-mono font-semibold">
-                  {stats.ocrMode}
-                </bdi>
+                {fa.admin.stats.ocrModes[stats.ocrMode] ? (
+                  <span className="font-semibold">
+                    {fa.admin.stats.ocrModes[stats.ocrMode]}
+                  </span>
+                ) : (
+                  <bdi dir="ltr" className="font-mono font-semibold">
+                    {stats.ocrMode}
+                  </bdi>
+                )}
               </Badge>
             </div>
           </Card>

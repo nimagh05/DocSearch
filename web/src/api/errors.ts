@@ -368,6 +368,8 @@ export function getFriendlyErrorMessage(
       return fa.errors.duplicateDocument;
     case 'document.conflict':
       return fa.errors.documentConflict;
+    case 'document.invalid_preview':
+      return error.detail || fa.pdfPreview.invalidPdfError;
     case 'rag.invalid_scope':
       return fa.errors.ragInvalidScope;
     case 'reindex.already_running':

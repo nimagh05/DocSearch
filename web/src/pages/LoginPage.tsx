@@ -301,7 +301,9 @@ export function LoginPage() {
             <h1 className="m-0 text-xl font-bold tracking-tight text-fg sm:text-2xl">
               {mode === 'login' ? fa.auth.loginTitle : fa.auth.registerTitle}
             </h1>
-            <p className="m-0 text-sm leading-relaxed text-muted">{fa.auth.subtitle}</p>
+            <p className="m-0 text-sm leading-relaxed text-muted">
+              {mode === 'login' ? fa.auth.subtitle : fa.auth.registerSubtitle}
+            </p>
           </div>
 
           <TabsPrimitive.Root

@@ -28,6 +28,7 @@ export interface DialogContentProps
   extends ComponentProps<typeof DialogPrimitive.Content> {
   showCloseButton?: boolean;
   closeDisabled?: boolean;
+  overlayClassName?: string;
 }
 
 export function DialogContent({
@@ -36,11 +37,12 @@ export function DialogContent({
   dir = 'rtl',
   showCloseButton = true,
   closeDisabled = false,
+  overlayClassName,
   ...props
 }: DialogContentProps) {
   return (
     <DialogPortal>
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Content
         dir={dir}
         className={cn(

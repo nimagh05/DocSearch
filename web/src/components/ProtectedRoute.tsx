@@ -24,11 +24,15 @@ export function ProtectedRoute({ children, requiredRole }: ProtectedRouteProps) 
     !(user?.roles.includes(requiredRole as string) ?? false);
 
   useEffect(() => {
-    if (!isMissingRole || hasNotifiedRef.current) {
+    if (!isMissingRole) {
+      hasNotifiedRef.current = false;
+      return;
+    }
+    if (hasNotifiedRef.current) {
       return;
     }
     hasNotifiedRef.current = true;
-    showToast(fa.admin.unauthorizedToast, 'error');
+    showToast(fa.admin.unauthorizedToast, 'error', 5000);
     navigate('/collections', { replace: true });
   }, [isMissingRole, navigate, showToast]);
 
