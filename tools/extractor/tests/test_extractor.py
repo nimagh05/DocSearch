@@ -358,3 +358,144 @@ def test_ocr_endpoint_scanned_sample_real_tesseract():
     assert len(data["pages"]) == 1
     assert data["pages"][0]["page"] == 1
     assert len(data["pages"][0]["text"].strip()) > 0
+
+
+def test_extract_not_blocked_while_ocr_running(monkeypatch):
+    import threading
+    import app.main as app_main
+    import pytesseract
+
+    monkeypatch.setattr(app_main, "is_tesseract_available", lambda: True)
+
+    ocr_started = threading.Event()
+    release_ocr = threading.Event()
+
+    def blocking_image_to_string(img, lang=None, config=None):
+        ocr_started.set()
+        assert release_ocr.wait(timeout=5), "Timed out waiting to release OCR mock"
+        return "OCR complete"
+
+    monkeypatch.setattr(pytesseract, "image_to_string", blocking_image_to_string)
+
+    pdf_bytes = create_in_memory_pdf(["Concurrent extract text"])
+    ocr_response_holder: dict = {}
+
+    def run_ocr():
+        with TestClient(app) as ocr_client:
+            ocr_response_holder["response"] = ocr_client.post(
+                "/ocr",
+                files={"file": ("ocr.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+                data={"pages": "1", "dpi": "150", "lang": "eng"},
+            )
+
+    ocr_thread = threading.Thread(target=run_ocr)
+    ocr_thread.start()
+    try:
+        assert ocr_started.wait(timeout=5), "OCR did not start in time"
+
+        with TestClient(app) as extract_client:
+            extract_resp = extract_client.post(
+                "/extract",
+                files={"file": ("extract.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+            )
+
+        assert extract_resp.status_code == 200
+        assert "Concurrent extract text" in extract_resp.json()["pages"][0]["text"]
+    finally:
+        release_ocr.set()
+        ocr_thread.join(timeout=5)
+
+    assert not ocr_thread.is_alive()
+    assert ocr_response_holder["response"].status_code == 200
+    assert ocr_response_holder["response"].json()["pages"][0]["text"] == "OCR complete"
+
+
+def test_ocr_semaphore_serializes_concurrent_ocr_calls(monkeypatch):
+    import threading
+    import time
+    import app.main as app_main
+    import pytesseract
+
+    monkeypatch.setattr(app_main, "is_tesseract_available", lambda: True)
+
+    counter_lock = threading.Lock()
+    active_calls = 0
+    max_active_calls = 0
+    first_entered = threading.Event()
+    call_count = 0
+
+    def tracked_image_to_string(img, lang=None, config=None):
+        nonlocal active_calls, max_active_calls, call_count
+        with counter_lock:
+            active_calls += 1
+            call_count += 1
+            current_call = call_count
+            if active_calls > max_active_calls:
+                max_active_calls = active_calls
+        try:
+            if current_call == 1:
+                first_entered.set()
+                time.sleep(0.15)
+            return f"Page OCR {current_call}"
+        finally:
+            with counter_lock:
+                active_calls -= 1
+
+    monkeypatch.setattr(pytesseract, "image_to_string", tracked_image_to_string)
+
+    pdf_bytes = create_in_memory_pdf(["OCR page A"])
+    responses: list = []
+    responses_lock = threading.Lock()
+
+    def run_ocr(wait_for_first: bool):
+        if wait_for_first:
+            assert first_entered.wait(timeout=5)
+        with TestClient(app) as ocr_client:
+            resp = ocr_client.post(
+                "/ocr",
+                files={"file": ("ocr.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+                data={"pages": "1", "dpi": "150", "lang": "eng"},
+            )
+        with responses_lock:
+            responses.append(resp)
+
+    t1 = threading.Thread(target=run_ocr, args=(False,))
+    t2 = threading.Thread(target=run_ocr, args=(True,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert not t1.is_alive() and not t2.is_alive()
+    assert len(responses) == 2
+    assert all(r.status_code == 200 for r in responses)
+    assert max_active_calls == 1
+
+
+def test_ocr_multipage_renders_each_page_independently(monkeypatch):
+    import app.main as app_main
+    import pytesseract
+
+    monkeypatch.setattr(app_main, "is_tesseract_available", lambda: True)
+    call_index = 0
+
+    def mock_image_to_string(img, lang=None, config=None):
+        nonlocal call_index
+        call_index += 1
+        return f"ocr-page-{call_index}"
+
+    monkeypatch.setattr(pytesseract, "image_to_string", mock_image_to_string)
+
+    pdf_bytes = create_in_memory_pdf(["One", "Two", "Three"])
+    response = client.post(
+        "/ocr",
+        files={"file": ("multi.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+        data={"pages": "1,3", "dpi": "150", "lang": "eng"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "pages": [
+            {"page": 1, "text": "ocr-page-1"},
+            {"page": 3, "text": "ocr-page-2"},
+        ]
+    }

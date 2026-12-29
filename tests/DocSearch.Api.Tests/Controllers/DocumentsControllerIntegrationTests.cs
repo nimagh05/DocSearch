@@ -399,6 +399,95 @@ public sealed class DocumentsControllerIntegrationTests(ApiTestFixture fixture)
     }
 
     [Fact]
+    public async Task Get_Document_File_Default_Returns_Attachment_ContentDisposition()
+    {
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+
+        var uniquePdfBytes = Encoding.UTF8.GetBytes($"%PDF-1.7\nAttachment test {Guid.NewGuid()}\n%%EOF");
+        using var content = new MultipartFormDataContent();
+        var fileContent = new ByteArrayContent(uniquePdfBytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        content.Add(fileContent, "file", "default_download.pdf");
+
+        var response = await client.PostAsync(
+            $"/api/v1/collections/{DevDatabaseSeeder.DefaultCollectionId}/documents",
+            content);
+        var docResponse = await response.Content.ReadFromJsonAsync<DocumentResponse>(_jsonOptions);
+        Assert.NotNull(docResponse);
+
+        var downloadResponse = await client.GetAsync($"/api/v1/documents/{docResponse.Id}/file");
+        Assert.Equal(HttpStatusCode.OK, downloadResponse.StatusCode);
+        Assert.Equal("attachment", downloadResponse.Content.Headers.ContentDisposition?.DispositionType);
+    }
+
+    [Fact]
+    public async Task Get_Document_File_Inline_True_Returns_Inline_ContentDisposition_With_Utf8_FileName()
+    {
+        using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+
+        var uniquePdfBytes = Encoding.UTF8.GetBytes($"%PDF-1.7\nInline test {Guid.NewGuid()}\n%%EOF");
+        using var content = new MultipartFormDataContent();
+        var fileContent = new ByteArrayContent(uniquePdfBytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        content.Add(fileContent, "file", "آیین‌نامه.pdf");
+
+        var response = await client.PostAsync(
+            $"/api/v1/collections/{DevDatabaseSeeder.DefaultCollectionId}/documents",
+            content);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var docResponse = await response.Content.ReadFromJsonAsync<DocumentResponse>(_jsonOptions);
+        Assert.NotNull(docResponse);
+
+        var downloadResponse = await client.GetAsync($"/api/v1/documents/{docResponse.Id}/file?inline=true");
+        Assert.Equal(HttpStatusCode.OK, downloadResponse.StatusCode);
+        Assert.Equal("application/pdf", downloadResponse.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("bytes", downloadResponse.Headers.AcceptRanges);
+
+        var rawHeader = string.Join(", ", downloadResponse.Content.Headers.GetValues("Content-Disposition"));
+        Assert.StartsWith("inline;", rawHeader, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("filename*=UTF-8''", rawHeader, StringComparison.OrdinalIgnoreCase);
+
+        var downloadedBytes = await downloadResponse.Content.ReadAsByteArrayAsync();
+        Assert.Equal(uniquePdfBytes, downloadedBytes);
+    }
+
+    [Fact]
+    public async Task List_Documents_Filters_By_SearchQuery_CaseInsensitive_And_Escapes_Wildcards()
+    {
+        using var factory = fixture.CreateFactory();
+        var ownerId = Guid.NewGuid().ToString();
+        var ownerEmail = $"docsearch_{Guid.NewGuid():N}@test.local";
+        await fixture.SeedUserAsync(ownerId, ownerEmail);
+        using var client = factory.CreateAuthenticatedClient(ownerId, ownerEmail, "User");
+
+        var colResp = await client.PostAsJsonAsync("/api/v1/collections", new CreateCollectionRequest($"DocSearch_{Guid.NewGuid():N}", null));
+        Assert.Equal(HttpStatusCode.Created, colResp.StatusCode);
+        var col = await colResp.Content.ReadFromJsonAsync<CollectionDto>(_jsonOptions);
+        Assert.NotNull(col);
+
+        foreach (var fileName in new[] { "Alpha_Report.pdf", "AlphaXReport.pdf", "Beta_Notes.pdf" })
+        {
+            var pdfBytes = Encoding.UTF8.GetBytes($"%PDF-1.7\n{fileName} {Guid.NewGuid()}\n%%EOF");
+            using var content = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(pdfBytes);
+            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            content.Add(fileContent, "file", fileName);
+            var uploadResp = await client.PostAsync($"/api/v1/collections/{col.Id}/documents", content);
+            Assert.Equal(HttpStatusCode.Accepted, uploadResp.StatusCode);
+        }
+
+        var filteredResp = await client.GetAsync($"/api/v1/collections/{col.Id}/documents?q=alpha_report");
+        Assert.Equal(HttpStatusCode.OK, filteredResp.StatusCode);
+        var filtered = await filteredResp.Content.ReadFromJsonAsync<PagedResult<DocumentResponse>>(_jsonOptions);
+        Assert.NotNull(filtered);
+        Assert.Equal(1, filtered.Total);
+        Assert.Single(filtered.Items);
+        Assert.Equal("Alpha_Report.pdf", filtered.Items[0].FileName);
+    }
+
+    [Fact]
     public async Task List_Documents_Returns_PagedResult_And_Filters_By_Status()
     {
         using var factory = fixture.CreateFactory();

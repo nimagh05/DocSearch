@@ -104,6 +104,35 @@ public sealed class ConversationsController : ControllerBase
         return Ok(dtos);
     }
 
+    [HttpPatch("conversations/{id:guid}")]
+    [ProducesResponseType(typeof(ConversationSummaryDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> UpdateConversation(
+        [FromRoute] Guid id,
+        [FromBody] UpdateConversationRequest? request,
+        CancellationToken ct)
+    {
+        var conv = await _dbContext.Conversations
+            .FirstOrDefaultAsync(c => c.Id == id, ct);
+
+        if (conv == null || conv.UserId != _currentUser.UserId)
+        {
+            throw new NotFoundException("Conversation was not found.");
+        }
+
+        var trimmedTitle = request?.Title?.Trim() ?? string.Empty;
+        if (trimmedTitle.Length is < 1 or > 100)
+        {
+            throw new ValidationException("title", "Conversation title must be between 1 and 100 characters.");
+        }
+
+        conv.Title = trimmedTitle;
+        await _dbContext.SaveChangesAsync(ct);
+
+        return Ok(new ConversationSummaryDto(conv.Id, conv.Title, conv.CreatedAt));
+    }
+
     [HttpDelete("conversations/{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

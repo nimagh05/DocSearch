@@ -3,6 +3,7 @@ using DocSearch.Application.Options;
 using DocSearch.Domain;
 using DocSearch.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -15,17 +16,20 @@ public sealed class IngestionWorker : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IIngestionQueue _queue;
     private readonly IOptions<IngestionOptions> _options;
+    private readonly IConfiguration _configuration;
     private readonly ILogger<IngestionWorker> _logger;
 
     public IngestionWorker(
         IServiceScopeFactory scopeFactory,
         IIngestionQueue queue,
         IOptions<IngestionOptions> options,
+        IConfiguration configuration,
         ILogger<IngestionWorker> logger)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _queue = queue ?? throw new ArgumentNullException(nameof(queue));
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -87,10 +91,21 @@ public sealed class IngestionWorker : BackgroundService
 
     private async Task RecoverAndEnqueueStartupDocumentsAsync(CancellationToken stoppingToken)
     {
+        if (_configuration.GetValue<bool>("SkipStartupDbSeeding"))
+        {
+            return;
+        }
+
         try
         {
             using var scope = _scopeFactory.CreateScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+            if (!await dbContext.Database.CanConnectAsync(stoppingToken).ConfigureAwait(false))
+            {
+                _logger.LogWarning("IngestionWorker startup recovery skipped because database is not reachable.");
+                return;
+            }
 
             // 1. Reset any stuck Processing documents -> Uploaded
             var stuckDocs = await dbContext.Documents
