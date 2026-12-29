@@ -110,7 +110,13 @@ function UserAvatar({
   );
 }
 
-export function Layout({ children }: { children: ReactNode }) {
+export function Layout({
+  children,
+  fullHeight = false,
+}: {
+  children: ReactNode;
+  fullHeight?: boolean;
+}) {
   const { user, logout } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
@@ -132,7 +138,12 @@ export function Layout({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas text-fg">
+    <div
+      className={cn(
+        'flex flex-col bg-canvas text-fg',
+        fullHeight ? 'h-dvh overflow-hidden' : 'min-h-dvh',
+      )}
+    >
       <a
         href="#main-content"
         className={cn(
@@ -144,8 +155,8 @@ export function Layout({ children }: { children: ReactNode }) {
         {fa.nav.skipToContent}
       </a>
 
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-surface/85 backdrop-blur-md">
-        <div className="mx-auto flex h-16 w-full max-w-[1200px] items-center justify-between gap-3 px-4 sm:px-6">
+      <header className="sticky top-0 z-30 h-[var(--header-height)] shrink-0 border-b border-border/80 bg-surface/85 backdrop-blur-md">
+        <div className="mx-auto flex h-full w-full max-w-[1200px] items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-2 md:gap-6">
             <Drawer open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
               <DrawerTrigger asChild>
@@ -351,7 +362,12 @@ export function Layout({ children }: { children: ReactNode }) {
       <main
         id="main-content"
         tabIndex={-1}
-        className="mx-auto w-full max-w-[1200px] min-w-0 flex-1 px-4 py-6 focus:outline-none sm:px-6"
+        className={cn(
+          'min-w-0 flex-1 focus:outline-none',
+          fullHeight
+            ? 'min-h-0 w-full overflow-hidden'
+            : 'mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6',
+        )}
       >
         {children}
       </main>
