@@ -181,6 +181,8 @@ export function ChatSidebar({
                   aria-hidden="true"
                 />
                 <input
+                  id={`${idPrefix}-collection-search`}
+                  name="collectionSearch"
                   type="search"
                   aria-label={fa.chat.collectionSearchLabel}
                   placeholder={fa.chat.collectionSearchPlaceholder}
@@ -236,6 +238,9 @@ export function ChatSidebar({
                         )}
                       >
                         <input
+                          id={`${idPrefix}-col-${col.id}`}
+                          name="collectionIds"
+                          value={col.id}
                           type="checkbox"
                           checked={checked}
                           aria-labelledby={nameId}
@@ -243,9 +248,9 @@ export function ChatSidebar({
                           onChange={() => onToggleCollection(col.id)}
                           className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-brand"
                         />
-                        <bdi id={nameId} className="min-w-0 flex-1 truncate font-medium">
-                          {col.name}
-                        </bdi>
+                        <span id={nameId} className="min-w-0 flex-1 truncate text-start font-medium">
+                          <bdi>{col.name}</bdi>
+                        </span>
                         <span
                           id={countId}
                           className="shrink-0 text-[10px] text-muted tabular-nums"
@@ -296,6 +301,8 @@ export function ChatSidebar({
                 aria-hidden="true"
               />
               <input
+                id={`${idPrefix}-conversation-search`}
+                name="conversationSearch"
                 type="search"
                 aria-label={fa.chat.conversationSearchLabel}
                 placeholder={fa.chat.conversationSearchPlaceholder}
@@ -341,6 +348,8 @@ export function ChatSidebar({
                         >
                           <div className="flex items-center gap-1">
                             <input
+                              id={`${idPrefix}-rename-${conv.id}`}
+                              name="conversationTitle"
                               type="text"
                               autoFocus
                               maxLength={MAX_TITLE_LENGTH}

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { documentsApi, triggerPdfAction } from '../../api/endpoints';
+import { ApiError } from '../../api/errors';
 import { isAbortError } from '../../api/streamClient';
 import { ErrorAlert } from '../../components/ErrorAlert';
 import { Badge } from '../../components/ui/Badge';
@@ -52,6 +53,8 @@ function normalizePage(page: number | null | undefined): number | null {
   return Math.floor(page);
 }
 
+const PDF_MAGIC_BYTES = [0x25, 0x50, 0x44, 0x46, 0x2d] as const; // %PDF-
+
 function ensurePdfBlob(blob: Blob): Blob {
   if (blob.type === 'application/pdf') {
     return blob;
@@ -60,6 +63,36 @@ function ensurePdfBlob(blob: Blob): Blob {
     return new Blob([blob], { type: 'application/pdf' });
   }
   return blob;
+}
+
+async function validateAndNormalizePdfBlob(rawBlob: Blob): Promise<Blob> {
+  if (rawBlob.size === 0) {
+    throw new ApiError({
+      status: 0,
+      code: 'document.invalid_preview',
+      detail: fa.pdfPreview.emptyPdfError,
+    });
+  }
+
+  const slice = rawBlob.slice(0, PDF_MAGIC_BYTES.length);
+  const buffer =
+    typeof slice.arrayBuffer === 'function'
+      ? await slice.arrayBuffer()
+      : await new Response(slice).arrayBuffer();
+  const header = new Uint8Array(buffer);
+  const isPdf =
+    header.length === PDF_MAGIC_BYTES.length &&
+    PDF_MAGIC_BYTES.every((byte, idx) => header[idx] === byte);
+
+  if (!isPdf) {
+    throw new ApiError({
+      status: 0,
+      code: 'document.invalid_preview',
+      detail: fa.pdfPreview.invalidPdfError,
+    });
+  }
+
+  return ensurePdfBlob(rawBlob);
 }
 
 function getCachedBlob(cache: Map<string, BlobCacheEntry>, key: string): Blob | null {
@@ -134,6 +167,7 @@ export function PdfPreviewDrawer({ target, onOpenChange }: PdfPreviewDrawerProps
   const [error, setError] = useState<unknown>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [snippetExpanded, setSnippetExpanded] = useState(true);
+  const [fallbackBusy, setFallbackBusy] = useState<'open' | 'download' | null>(null);
 
   const blobCacheRef = useRef<Map<string, BlobCacheEntry>>(new Map());
   const activeBlobRef = useRef<Blob | null>(null);
@@ -191,11 +225,11 @@ export function PdfPreviewDrawer({ target, onOpenChange }: PdfPreviewDrawerProps
 
     void documentsApi
       .downloadFile(documentId, { inline: true, signal: controller.signal })
-      .then((rawBlob) => {
+      .then((rawBlob) => validateAndNormalizePdfBlob(rawBlob))
+      .then((pdfBlob) => {
         if (cancelled || controller.signal.aborted) {
           return;
         }
-        const pdfBlob = ensurePdfBlob(rawBlob);
         setCachedBlob(blobCacheRef.current, documentId, pdfBlob);
         revokeActiveUrl();
         const nextUrl = URL.createObjectURL(pdfBlob);
@@ -239,6 +273,30 @@ export function PdfPreviewDrawer({ target, onOpenChange }: PdfPreviewDrawerProps
       return;
     }
     triggerPdfAction(activeBlobRef.current, target.fileName, 'download');
+  };
+
+  const handleFallbackAction = async (mode: 'open' | 'download') => {
+    if (!target || fallbackBusy !== null) {
+      return;
+    }
+    setFallbackBusy(mode);
+    try {
+      const rawBlob = await documentsApi.downloadFile(target.documentId, {
+        inline: mode === 'open',
+      });
+      const pdfBlob = await validateAndNormalizePdfBlob(rawBlob);
+      if (mode === 'open') {
+        openPdfBlobInNewTab(pdfBlob, target.fileName, validPage);
+      } else {
+        triggerPdfAction(pdfBlob, target.fileName, 'download');
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setError(err);
+      }
+    } finally {
+      setFallbackBusy(null);
+    }
   };
 
   return (
@@ -357,12 +415,42 @@ export function PdfPreviewDrawer({ target, onOpenChange }: PdfPreviewDrawerProps
             </div>
           ) : error !== null ? (
             <div className="flex flex-1 items-start justify-center p-5">
-              <div className="w-full max-w-xl">
+              <div className="w-full max-w-xl space-y-3">
                 <ErrorAlert
                   error={error}
                   context="document"
                   onRetry={() => setRetryNonce((prev) => prev + 1)}
                 />
+                {target && (
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={fallbackBusy !== null}
+                      isLoading={fallbackBusy === 'open'}
+                      onClick={() => void handleFallbackAction('open')}
+                    >
+                      {fallbackBusy !== 'open' && (
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{fa.pdfPreview.openInNewTab}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={fallbackBusy !== null}
+                      isLoading={fallbackBusy === 'download'}
+                      onClick={() => void handleFallbackAction('download')}
+                    >
+                      {fallbackBusy !== 'download' && (
+                        <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{fa.pdfPreview.downloadPdf}</span>
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           ) : (

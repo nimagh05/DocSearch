@@ -91,13 +91,15 @@ export function SourceCard({
         </span>
       </div>
 
-      <p
-        data-source-snippet="true"
-        dir="auto"
-        className="m-0 line-clamp-3 rounded-lg bg-subtle/60 px-2.5 py-2 text-xs leading-relaxed text-fg/90"
-      >
-        {source.snippet}
-      </p>
+      <div className="rounded-lg bg-subtle/60 px-2.5 py-2">
+        <p
+          data-source-snippet="true"
+          dir="auto"
+          className="m-0 line-clamp-3 text-xs leading-relaxed text-fg/90"
+        >
+          {source.snippet}
+        </p>
+      </div>
 
       <div className="mt-auto flex items-center gap-2 pt-0.5">
         <Button

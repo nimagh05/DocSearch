@@ -415,7 +415,7 @@ export function ChatPage() {
                 return [
                   {
                     id: convId,
-                    title: trimmed.slice(0, 60),
+                    title: trimmed.replace(/\s+/g, ' ').slice(0, 60).trimEnd(),
                     createdAt: new Date().toISOString(),
                   },
                   ...prev,

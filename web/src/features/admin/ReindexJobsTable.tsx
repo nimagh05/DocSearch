@@ -318,35 +318,59 @@ export function ReindexJobsTable({
                         </Badge>
                       </td>
                       <td className="min-w-[180px] px-4 py-3">
-                        <div className="space-y-1.5">
-                          <div
-                            className="h-2 w-full overflow-hidden rounded-full bg-subtle"
-                            role="progressbar"
-                            aria-valuemin={0}
-                            aria-valuemax={progress.total}
-                            aria-valuenow={progress.done}
-                            aria-label={fa.admin.reindex.progressAriaLabel(
-                              job.collectionName,
-                              progress.done,
-                              progress.total,
-                            )}
-                          >
-                            <div
-                              className={cn(
-                                'h-full rounded-full transition-all duration-300',
-                                barColor,
-                              )}
-                              style={{ width: `${progress.percent}%` }}
-                            />
-                          </div>
-                          <div className="text-xs text-muted tabular-nums">
-                            {fa.admin.reindex.chunkProgress(
-                              progress.done,
-                              progress.total,
-                              progress.percent,
-                            )}
-                          </div>
-                        </div>
+                        {(() => {
+                          const hasNoChunks = progress.total === 0;
+                          const noChunksText =
+                            job.status === 'Completed'
+                              ? fa.admin.reindex.noChunksCompletedLabel
+                              : fa.admin.reindex.noChunksLabel;
+                          const ariaMax = hasNoChunks ? 1 : progress.total;
+                          const ariaNow = hasNoChunks
+                            ? job.status === 'Completed'
+                              ? 1
+                              : 0
+                            : progress.done;
+                          const ariaLabel = hasNoChunks
+                            ? fa.admin.reindex.noChunksProgressAriaLabel(
+                                job.collectionName,
+                                noChunksText,
+                              )
+                            : fa.admin.reindex.progressAriaLabel(
+                                job.collectionName,
+                                progress.done,
+                                progress.total,
+                              );
+
+                          return (
+                            <div className="space-y-1.5">
+                              <div
+                                className="h-2 w-full overflow-hidden rounded-full bg-subtle"
+                                role="progressbar"
+                                aria-valuemin={0}
+                                aria-valuemax={ariaMax}
+                                aria-valuenow={ariaNow}
+                                aria-label={ariaLabel}
+                              >
+                                <div
+                                  className={cn(
+                                    'h-full rounded-full transition-all duration-300',
+                                    barColor,
+                                  )}
+                                  style={{ width: `${progress.percent}%` }}
+                                />
+                              </div>
+                              <div className="text-xs text-muted tabular-nums">
+                                {hasNoChunks
+                                  ? noChunksText
+                                  : fa.admin.reindex.chunkProgress(
+                                      progress.done,
+                                      progress.total,
+                                      progress.percent,
+                                    )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-4 py-3 text-start">
                         <bdi dir="ltr" className="font-mono text-xs text-fg">

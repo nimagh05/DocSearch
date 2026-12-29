@@ -378,7 +378,7 @@ export function CollectionsPage() {
                             >
                               <FolderOpen className="h-5 w-5" />
                             </span>
-                            <h2 className="m-0 line-clamp-2 min-w-0 break-words text-base font-semibold leading-snug text-fg">
+                            <h2 className="m-0 line-clamp-2 min-w-0 break-words text-start text-base font-semibold leading-snug text-fg">
                               <bdi>{collection.name}</bdi>
                             </h2>
                           </div>
@@ -389,7 +389,7 @@ export function CollectionsPage() {
                         </div>
 
                         {collection.description && (
-                          <p className="m-0 line-clamp-2 break-words text-sm leading-relaxed text-muted">
+                          <p className="m-0 line-clamp-2 break-words text-start text-sm leading-relaxed text-muted">
                             <bdi>{collection.description}</bdi>
                           </p>
                         )}

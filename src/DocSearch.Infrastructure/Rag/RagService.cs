@@ -854,6 +854,14 @@ public sealed partial class RagService : IRagService
         return list;
     }
 
+    internal static string BuildConversationTitle(string question)
+    {
+        var normalized = WhitespaceRunRegex().Replace(question.Trim(), " ");
+        return normalized.Length <= 60
+            ? normalized
+            : normalized[..60].TrimEnd();
+    }
+
     private async Task<AnswerResult> CompleteAndPersistAsync(
         AskRequest request,
         AnswerResult result,
@@ -870,9 +878,7 @@ public sealed partial class RagService : IRagService
         {
             if (isNewConversation)
             {
-                var title = request.Question.Length <= 60
-                    ? request.Question
-                    : request.Question[..60];
+                var title = BuildConversationTitle(request.Question);
 
                 var newConv = new Conversation
                 {

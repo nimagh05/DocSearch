@@ -555,4 +555,68 @@ describe('AdminPage', () => {
     expect(alerts.length).toBeGreaterThanOrEqual(1);
     expect(alerts[0]).toHaveTextContent(fa.errors.serverError);
   });
+
+  it('localizes OCR modes and renders non-degenerate progress labels when totalChunks is zero', async () => {
+    seedSession(ADMIN_USER.roles);
+
+    const zeroChunkJobs: ReindexJobSummaryDto[] = [
+      {
+        id: 'job-zero-done',
+        collectionId: 'col-1',
+        collectionName: 'مجموعه خالی',
+        status: 'Completed',
+        totalChunks: 0,
+        doneChunks: 0,
+        embeddingModel: 'bge-m3',
+        createdAt: '2026-12-28T08:00:00Z',
+        finishedAt: '2026-12-28T08:00:02Z',
+        errorMessage: null,
+      },
+      {
+        id: 'job-zero-queued',
+        collectionId: 'col-2',
+        collectionName: 'مجموعه در صف',
+        status: 'Queued',
+        totalChunks: 0,
+        doneChunks: 0,
+        embeddingModel: 'bge-m3',
+        createdAt: '2026-12-28T09:00:00Z',
+        finishedAt: null,
+        errorMessage: null,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResponse(ADMIN_USER);
+      }
+      if (url.endsWith('/health/ready')) {
+        return jsonResponse(HEALTH_ALL_HEALTHY, 200);
+      }
+      if (url.endsWith('/api/v1/admin/stats')) {
+        return jsonResponse({ ...SAMPLE_STATS, ocrMode: 'Defective' });
+      }
+      if (url.includes('/api/v1/admin/reindex-jobs')) {
+        return jsonResponse({ items: zeroChunkJobs, total: 2, page: 1, pageSize: 10 });
+      }
+      if (url.includes('/api/v1/collections')) {
+        return jsonResponse({ items: SAMPLE_COLLECTIONS, total: 2, page: 1, pageSize: 100 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    renderAppAt('/admin');
+
+    expect(await screen.findByText(fa.admin.stats.ocrModes.Defective)).toBeInTheDocument();
+    expect(screen.getByText(fa.admin.reindex.noChunksCompletedLabel)).toBeInTheDocument();
+    expect(screen.getByText(fa.admin.reindex.noChunksLabel)).toBeInTheDocument();
+
+    const progressBars = screen.getAllByRole('progressbar');
+    expect(progressBars).toHaveLength(2);
+    expect(progressBars[0]).toHaveAttribute('aria-valuemax', '1');
+    expect(progressBars[0]).toHaveAttribute('aria-valuenow', '1');
+    expect(progressBars[1]).toHaveAttribute('aria-valuemax', '1');
+    expect(progressBars[1]).toHaveAttribute('aria-valuenow', '0');
+  });
 });

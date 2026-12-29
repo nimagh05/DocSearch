@@ -153,7 +153,9 @@ export function DocumentDetailDrawer({
                       <span>{fa.collectionDetail.detailFields.chunks}</span>
                     </div>
                     <p className="m-0 mt-2 text-lg font-semibold text-fg">
-                      <bdi dir="ltr">{detail ? detail.chunkCount : '—'}</bdi>
+                      <bdi dir="ltr">
+                        {detail ? formatPersianNumber(detail.chunkCount) : '—'}
+                      </bdi>
                     </p>
                   </div>
 
@@ -167,8 +169,9 @@ export function DocumentDetailDrawer({
                     </div>
                     <p className="m-0 mt-2 text-sm font-semibold text-fg">
                       {detail?.ocrPages && detail.ocrPages.length > 0 ? (
-                        <bdi dir="ltr">
-                          {detail.ocrPages.length} ({detail.ocrPages.join(', ')})
+                        <bdi>
+                          {formatPersianNumber(detail.ocrPages.length)} (
+                          {detail.ocrPages.map((p) => formatPersianNumber(p)).join('، ')})
                         </bdi>
                       ) : (
                         fa.collectionDetail.detailFields.none

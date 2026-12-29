@@ -626,7 +626,7 @@ describe('ChatPage V2 streaming experience and RTL hygiene', () => {
       }
       if (url.includes('/api/v1/documents/doc-91/file')) {
         fetchedPdfUrls.push(url);
-        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+        return new Response(new TextEncoder().encode('%PDF-1.4'), {
           status: 200,
           headers: { 'Content-Type': 'application/pdf' },
         });

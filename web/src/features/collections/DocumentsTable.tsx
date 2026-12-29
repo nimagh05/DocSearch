@@ -178,6 +178,7 @@ export function DocumentsTable({
             />
             <input
               id={searchId}
+              name="documentSearch"
               type="search"
               placeholder={fa.collectionDetail.searchPlaceholder}
               value={searchInput}
@@ -215,6 +216,7 @@ export function DocumentsTable({
               {fa.collectionDetail.statusFilterLabel}
             </label>
             <Select
+              name="statusFilter"
               value={statusFilter || ALL_STATUSES_VALUE}
               onValueChange={(nextValue) => {
                 if (nextValue === ALL_STATUSES_VALUE) {

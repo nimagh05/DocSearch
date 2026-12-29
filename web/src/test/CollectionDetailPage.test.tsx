@@ -239,8 +239,10 @@ describe('CollectionDetailPage', () => {
     fireEvent.click(newRow);
 
     const readyDrawer = await screen.findByRole('dialog');
-    expect(await within(readyDrawer).findByText('18')).toBeInTheDocument();
-    expect(within(readyDrawer).getByText('1 (3)')).toBeInTheDocument();
+    expect(await within(readyDrawer).findByText(formatPersianNumber(18))).toBeInTheDocument();
+    expect(
+      within(readyDrawer).getByText(`${formatPersianNumber(1)} (${formatPersianNumber(3)})`),
+    ).toBeInTheDocument();
     expect(within(readyDrawer).getByText(formatPersianNumber(14))).toBeInTheDocument();
   });
 
@@ -732,7 +734,7 @@ describe('CollectionDetailPage', () => {
     });
     await user.click(within(docsRegion).getByRole('button', { name: fa.common.details }));
     const drawer = await screen.findByRole('dialog');
-    expect(await within(drawer).findByText('5')).toBeInTheDocument();
+    expect(await within(drawer).findByText(formatPersianNumber(5))).toBeInTheDocument();
 
     await user.click(within(drawer).getByRole('button', { name: fa.collectionDetail.deleteDocument }));
 
@@ -895,7 +897,7 @@ describe('CollectionDetailPage', () => {
       }
       if (url.includes(`/api/v1/documents/${DOC_NEW_ID}/file`)) {
         fetchedPdfUrls.push(url);
-        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+        return new Response(new TextEncoder().encode('%PDF-1.4'), {
           status: 200,
           headers: { 'Content-Type': 'application/pdf' },
         });
