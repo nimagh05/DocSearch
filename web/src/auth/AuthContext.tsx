@@ -18,6 +18,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function normalizeUser(user: CurrentUserResponse): CurrentUserResponse {
+  const trimmedDisplayName = user.displayName?.trim();
+  return {
+    ...user,
+    displayName: trimmedDisplayName ? trimmedDisplayName : null,
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [initialState] = useState(() => {
     const token = tokenStorage.getAccessToken();
@@ -59,7 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .me(controller.signal)
       .then((me) => {
         if (active) {
-          setUser(me);
+          setUser(normalizeUser(me));
         }
       })
       .catch(() => {
@@ -92,12 +100,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     try {
       const me = await authApi.me();
-      setUser(me);
+      setUser(normalizeUser(me));
     } catch {
       setUser({
         id: '',
         email,
         roles: response.roles,
+        displayName: null,
       });
     }
   }, []);

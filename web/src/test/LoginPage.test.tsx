@@ -1,24 +1,35 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider } from '../auth/AuthContext';
 import { tokenStorage } from '../auth/tokenStorage';
+import { TooltipProvider } from '../components/ui/Tooltip';
 import { fa } from '../i18n/fa';
 import { LoginPage } from '../pages/LoginPage';
+import { THEME_STORAGE_KEY, ThemeProvider } from '../theme/ThemeContext';
 
 function renderLogin() {
   return render(
-    <AuthProvider>
-      <MemoryRouter initialEntries={['/login']}>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/collections" element={<div>Collections Destination</div>} />
-        </Routes>
-      </MemoryRouter>
-    </AuthProvider>,
+    <ThemeProvider>
+      <TooltipProvider delayDuration={0}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={['/login']}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/collections" element={<div>Collections Destination</div>} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </TooltipProvider>
+    </ThemeProvider>,
   );
 }
+
+afterEach(() => {
+  document.documentElement.classList.remove('dark');
+  document.documentElement.style.colorScheme = '';
+});
 
 describe('LoginPage', () => {
   it('logs in, stores token outside localStorage, and navigates to /collections', async () => {
@@ -160,5 +171,106 @@ describe('LoginPage', () => {
     renderLogin();
 
     expect(await screen.findByText(fa.auth.sessionExpired)).toBeInTheDocument();
+  });
+
+  it('toggles password visibility with accessible Persian labels and resets on tab switch', async () => {
+    const user = userEvent.setup();
+    renderLogin();
+
+    const passwordInput = screen.getByLabelText(fa.auth.passwordLabel);
+    expect(passwordInput).toHaveAttribute('type', 'password');
+
+    const showButton = screen.getByRole('button', { name: fa.auth.showPassword });
+    expect(showButton).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(showButton);
+    expect(passwordInput).toHaveAttribute('type', 'text');
+
+    const hideButton = screen.getByRole('button', { name: fa.auth.hidePassword });
+    expect(hideButton).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('tab', { name: fa.auth.registerTab }));
+    expect(screen.getByLabelText(fa.auth.passwordLabel)).toHaveAttribute('type', 'password');
+    expect(screen.getByRole('button', { name: fa.auth.showPassword })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('updates the live 4-rule password checklist dynamically while typing', async () => {
+    const user = userEvent.setup();
+    renderLogin();
+
+    await user.click(screen.getByRole('tab', { name: fa.auth.registerTab }));
+    const passInput = screen.getByLabelText(fa.auth.passwordLabel);
+
+    const getRuleItem = (label: string) => {
+      const textNode = screen.getByText(label);
+      const item = textNode.closest('li');
+      if (!item) {
+        throw new Error(`Rule list item not found for: ${label}`);
+      }
+      return item;
+    };
+
+    expect(getRuleItem(fa.auth.passwordRules.minLength)).toHaveAttribute('data-met', 'false');
+    expect(getRuleItem(fa.auth.passwordRules.uppercase)).toHaveAttribute('data-met', 'false');
+    expect(getRuleItem(fa.auth.passwordRules.lowercase)).toHaveAttribute('data-met', 'false');
+    expect(getRuleItem(fa.auth.passwordRules.digit)).toHaveAttribute('data-met', 'false');
+
+    await user.type(passInput, 'abc');
+    expect(getRuleItem(fa.auth.passwordRules.lowercase)).toHaveAttribute('data-met', 'true');
+    expect(getRuleItem(fa.auth.passwordRules.uppercase)).toHaveAttribute('data-met', 'false');
+    expect(getRuleItem(fa.auth.passwordRules.digit)).toHaveAttribute('data-met', 'false');
+    expect(getRuleItem(fa.auth.passwordRules.minLength)).toHaveAttribute('data-met', 'false');
+
+    await user.type(passInput, 'D1');
+    expect(getRuleItem(fa.auth.passwordRules.uppercase)).toHaveAttribute('data-met', 'true');
+    expect(getRuleItem(fa.auth.passwordRules.digit)).toHaveAttribute('data-met', 'true');
+    expect(getRuleItem(fa.auth.passwordRules.minLength)).toHaveAttribute('data-met', 'false');
+
+    await user.type(passInput, '23456');
+    expect(getRuleItem(fa.auth.passwordRules.minLength)).toHaveAttribute('data-met', 'true');
+    expect(within(getRuleItem(fa.auth.passwordRules.minLength)).getByText(fa.auth.passwordRuleMet)).toBeInTheDocument();
+  });
+
+  it('sends trimmed displayName on registration and switches back to login', async () => {
+    const user = userEvent.setup();
+    let capturedBody: Record<string, unknown> | null = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ id: 'u3', email: 'nima@uni.ac.ir' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    renderLogin();
+    await user.click(screen.getByRole('tab', { name: fa.auth.registerTab }));
+
+    await user.type(screen.getByLabelText(fa.auth.emailLabel), 'nima@uni.ac.ir');
+    await user.type(screen.getByLabelText(fa.auth.displayNameLabel), '  نیما محمدی  ');
+    await user.type(screen.getByLabelText(fa.auth.passwordLabel), 'Str0ngPassword1');
+    await user.click(screen.getByRole('button', { name: fa.auth.registerButton }));
+
+    expect(await screen.findByText(fa.auth.registerSuccess)).toBeInTheDocument();
+    expect(capturedBody).toEqual({
+      email: 'nima@uni.ac.ir',
+      password: 'Str0ngPassword1',
+      displayName: 'نیما محمدی',
+    });
+  });
+
+  it('renders a theme switcher on the login page that toggles dark mode', async () => {
+    const user = userEvent.setup();
+    renderLogin();
+
+    const themeButton = screen.getByRole('button', { name: fa.theme.toggleLabel });
+    await user.click(themeButton);
+    await user.click(await screen.findByRole('menuitemradio', { name: fa.theme.dark }));
+
+    expect(document.documentElement).toHaveClass('dark');
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark');
   });
 });

@@ -39,6 +39,7 @@ export interface CurrentUserResponse {
   id: string;
   email: string;
   roles: string[];
+  displayName?: string | null;
 }
 
 export interface CollectionDto {
