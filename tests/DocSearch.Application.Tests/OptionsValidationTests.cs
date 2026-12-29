@@ -88,6 +88,58 @@ public sealed class OptionsValidationTests
     }
 
     [Fact]
+    public void RagOptions_MultiTurn_Defaults_Are_Expected()
+    {
+        var options = new RagOptions();
+
+        Assert.Equal(4, options.MaxHistoryTurns);
+        Assert.True(options.EnableQueryRewrite);
+        Assert.Equal(500, options.HistoryMaxCharsPerMessage);
+        Assert.Equal(5, options.QueryRewriteTimeoutSeconds);
+        Assert.Empty(ValidateModel(options));
+    }
+
+    [Fact]
+    public void RagOptions_MaxHistoryTurns_Zero_Is_Valid()
+    {
+        var options = new RagOptions { MaxHistoryTurns = 0 };
+        Assert.Empty(ValidateModel(options));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(21)]
+    public void RagOptions_MaxHistoryTurns_OutOfRange_Fails_Validation(int value)
+    {
+        var options = new RagOptions { MaxHistoryTurns = value };
+        var results = ValidateModel(options);
+
+        Assert.Contains(results, r => r.MemberNames.Contains(nameof(RagOptions.MaxHistoryTurns)));
+    }
+
+    [Theory]
+    [InlineData(49)]
+    [InlineData(4001)]
+    public void RagOptions_HistoryMaxCharsPerMessage_OutOfRange_Fails_Validation(int value)
+    {
+        var options = new RagOptions { HistoryMaxCharsPerMessage = value };
+        var results = ValidateModel(options);
+
+        Assert.Contains(results, r => r.MemberNames.Contains(nameof(RagOptions.HistoryMaxCharsPerMessage)));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    public void RagOptions_QueryRewriteTimeoutSeconds_OutOfRange_Fails_Validation(int value)
+    {
+        var options = new RagOptions { QueryRewriteTimeoutSeconds = value };
+        var results = ValidateModel(options);
+
+        Assert.Contains(results, r => r.MemberNames.Contains(nameof(RagOptions.QueryRewriteTimeoutSeconds)));
+    }
+
+    [Fact]
     public void ChunkingOptions_TargetTokens_Must_Be_LessThan_Or_Equal_To_MaxTokens()
     {
         var options = new ChunkingOptions

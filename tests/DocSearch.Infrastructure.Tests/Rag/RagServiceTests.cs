@@ -897,6 +897,495 @@ public sealed class RagServiceTests(PostgresFixture fixture)
         // Score in SourceCitation MUST reflect VectorScore (0.795), not RRF FusedScore (0.032)
         Assert.Equal(0.795, result.Sources[0].Score);
     }
+
+    [Fact]
+    public async Task MultiTurn_FollowUp_LoadsHistory_RewritesQuery_AndSendsHistoryToPrompt()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "حداقل معدل مشروطی کارشناسی چقدر است؟", false),
+                (MessageRole.Assistant, "حداقل معدل مشروطی ۱۲ است [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            "grad-rules.pdf",
+            7,
+            7,
+            "ماده ۱۲",
+            "حداقل معدل مشروطی در مقطع کارشناسی ارشد ۱۴ است.",
+            VectorScore: 0.89,
+            FtsScore: null,
+            FusedScore: 0.89);
+
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.89, HasFtsHit: false));
+        const string rewritten = "حداقل معدل مشروطی در مقطع کارشناسی ارشد چقدر است؟";
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => Task.FromResult(rewritten),
+            answerResponse: "حداقل معدل مشروطی کارشناسی ارشد ۱۴ است [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        var followUp = "برای ارشد چطور؟";
+        var result = await service.AskAsync(
+            new AskRequest(userId, followUp, [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.False(result.NotFound);
+        Assert.False(result.Degraded);
+        Assert.Equal([rewritten], retriever.RecordedQuestions);
+        Assert.Equal(2, chatClient.Calls.Count);
+        Assert.Contains("FOLLOW_UP_QUESTION: برای ارشد چطور؟", chatClient.Calls[0]);
+        Assert.Contains("CONVERSATION_HISTORY", chatClient.Calls[1]);
+        Assert.Contains("QUESTION: برای ارشد چطور؟", chatClient.Calls[1]);
+
+        var persistedUsers = await db.Messages
+            .Where(m => m.ConversationId == conv.Id && m.Role == MessageRole.User)
+            .OrderByDescending(m => m.CreatedAt)
+            .ThenByDescending(m => m.Id)
+            .ToListAsync();
+        Assert.Equal(followUp, persistedUsers[0].Content);
+    }
+
+    [Fact]
+    public async Task MultiTurn_ExcludesDegradedMessages_AndLimitsToMaxHistoryTurnsWindow()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال قدیمی ۱", false),
+                (MessageRole.Assistant, "پاسخ قدیمی ۱", false),
+                (MessageRole.User, "سوال ۲", false),
+                (MessageRole.Assistant, "پاسخ ۲", false),
+                (MessageRole.User, "سوال ۳", false),
+                (MessageRole.Assistant, "", true), // Degraded -> must be excluded
+                (MessageRole.User, "سوال ۴", false),
+                (MessageRole.Assistant, "پاسخ ۴", false)
+            ]);
+
+        var opts = Microsoft.Extensions.Options.Options.Create(new RagOptions
+        {
+            TopK = 5,
+            CandidateK = 10,
+            MinSimilarity = 0.55,
+            MaxContextTokens = 4000,
+            PromptVersion = "v1",
+            MaxHistoryTurns = 2,
+            EnableQueryRewrite = false
+        });
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن مستند", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => throw new InvalidOperationException("Should not rewrite"),
+            answerResponse: "پاسخ نهایی [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            opts,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        await service.AskAsync(
+            new AskRequest(userId, "سوال پیرو جدید؟", [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.Single(chatClient.Calls);
+        var prompt = chatClient.Calls[0];
+        Assert.DoesNotContain("سوال قدیمی ۱", prompt);
+        Assert.DoesNotContain("پاسخ قدیمی ۱", prompt);
+        Assert.DoesNotContain("سوال ۲", prompt);
+        Assert.Contains("پاسخ ۲", prompt);
+        Assert.Contains("سوال ۳", prompt);
+        Assert.Contains("سوال ۴", prompt);
+        Assert.Contains("پاسخ ۴", prompt);
+
+        var idx2 = prompt.IndexOf("پاسخ ۲", StringComparison.Ordinal);
+        var idx3 = prompt.IndexOf("سوال ۳", StringComparison.Ordinal);
+        var idx4 = prompt.IndexOf("سوال ۴", StringComparison.Ordinal);
+        var idxA4 = prompt.IndexOf("پاسخ ۴", StringComparison.Ordinal);
+        Assert.True(idx2 < idx3 && idx3 < idx4 && idx4 < idxA4);
+    }
+
+    [Fact]
+    public async Task MultiTurn_RewriteException_FallsBackToOriginalQuestion()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال قبلی؟", false),
+                (MessageRole.Assistant, "پاسخ قبلی [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => Task.FromException<string>(new InvalidOperationException("Rewrite boom")),
+            answerResponse: "پاسخ سالم [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string original = "برای ارشد چطور؟";
+        var result = await service.AskAsync(
+            new AskRequest(userId, original, [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.False(result.Degraded);
+        Assert.False(result.NotFound);
+        Assert.Equal([original], retriever.RecordedQuestions);
+        Assert.Contains("[1]", result.Answer);
+    }
+
+    [Fact]
+    public async Task MultiTurn_RewriteTimeout_FallsBackToOriginalQuestion()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال قبلی؟", false),
+                (MessageRole.Assistant, "پاسخ قبلی [1].", false)
+            ]);
+
+        var opts = Microsoft.Extensions.Options.Options.Create(new RagOptions
+        {
+            TopK = 5,
+            CandidateK = 10,
+            MinSimilarity = 0.55,
+            MaxContextTokens = 4000,
+            PromptVersion = "v1",
+            QueryRewriteTimeoutSeconds = 1
+        });
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: async (_, token) =>
+            {
+                await Task.Delay(5000, token);
+                return "هرگز بازگردانده نمی‌شود";
+            },
+            answerResponse: "پاسخ پس از تایم‌اوت بازنویسی [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            opts,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string original = "تبصره آن چیست؟";
+        var result = await service.AskAsync(
+            new AskRequest(userId, original, [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.False(result.Degraded);
+        Assert.Equal([original], retriever.RecordedQuestions);
+        Assert.Contains("[1]", result.Answer);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("اب")]
+    [InlineData(RagConstants.PersianRefusalSentence)]
+    public async Task MultiTurn_RewriteInvalidOrRefusalOutput_FallsBackToOriginalQuestion(string badOutput)
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال اول؟", false),
+                (MessageRole.Assistant, "پاسخ اول [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => Task.FromResult(badOutput),
+            answerResponse: "پاسخ معتبر [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string original = "برای ارشد چطور؟";
+        var result = await service.AskAsync(
+            new AskRequest(userId, original, [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.False(result.Degraded);
+        Assert.Equal([original], retriever.RecordedQuestions);
+    }
+
+    [Fact]
+    public async Task MultiTurn_RewriteOverLengthOutput_FallsBackToOriginalQuestion()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال اول؟", false),
+                (MessageRole.Assistant, "پاسخ اول [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => Task.FromResult(new string('س', 501)),
+            answerResponse: "پاسخ معتبر [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string original = "برای ارشد چطور؟";
+        await service.AskAsync(
+            new AskRequest(userId, original, [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.Equal([original], retriever.RecordedQuestions);
+    }
+
+    [Fact]
+    public async Task SingleTurn_NullConversationId_MakesZeroRewriteCalls()
+    {
+        await using var db = fixture.CreateDbContext();
+        var collectionId = Guid.NewGuid();
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => throw new InvalidOperationException("Must not rewrite on single turn"),
+            answerResponse: "پاسخ تک‌نوبتی [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        const string question = "سقف واحد مجاز چیست؟";
+        var result = await service.AskAsync(
+            new AskRequest("user1", question, [collectionId], ConversationId: null, TopK: 5),
+            CancellationToken.None);
+
+        Assert.False(result.NotFound);
+        Assert.Equal([question], retriever.RecordedQuestions);
+        Assert.Single(chatClient.Calls);
+        Assert.DoesNotContain("CONVERSATION_HISTORY", chatClient.Calls[0]);
+    }
+
+    [Fact]
+    public async Task MultiTurn_MaxHistoryTurnsZero_SkipsHistoryAndRewrite()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال اول؟", false),
+                (MessageRole.Assistant, "پاسخ اول [1].", false)
+            ]);
+
+        var opts = Microsoft.Extensions.Options.Options.Create(new RagOptions
+        {
+            TopK = 5,
+            CandidateK = 10,
+            MinSimilarity = 0.55,
+            MaxContextTokens = 4000,
+            PromptVersion = "v1",
+            MaxHistoryTurns = 0,
+            EnableQueryRewrite = true
+        });
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: (_, _) => throw new InvalidOperationException("Must not rewrite when MaxHistoryTurns=0"),
+            answerResponse: "پاسخ [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            opts,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        await service.AskAsync(
+            new AskRequest(userId, "سوال دوم؟", [collectionId], conv.Id, TopK: 5),
+            CancellationToken.None);
+
+        Assert.Single(chatClient.Calls);
+        Assert.DoesNotContain("CONVERSATION_HISTORY", chatClient.Calls[0]);
+        Assert.Equal(["سوال دوم؟"], retriever.RecordedQuestions);
+    }
+
+    [Fact]
+    public async Task MultiTurn_CallerCancellationDuringRewrite_RethrowsOperationCanceledException()
+    {
+        await using var db = fixture.CreateDbContext();
+        var userId = Guid.NewGuid().ToString();
+        var collectionId = Guid.NewGuid();
+        var conv = await SeedConversationWithMessagesAsync(
+            db,
+            userId,
+            [
+                (MessageRole.User, "سوال اول؟", false),
+                (MessageRole.Assistant, "پاسخ اول [1].", false)
+            ]);
+
+        var chunk = new ScoredChunk(Guid.NewGuid(), Guid.NewGuid(), "doc.pdf", 1, 1, null, "متن", 0.85, null, 0.85);
+        var retriever = new RecordingRetriever(new RetrievalResult([chunk], 0.85, HasFtsHit: false));
+        using var cts = new CancellationTokenSource();
+
+        var chatClient = new RecordingMultiTurnChatClient(
+            rewriteHandler: async (_, token) =>
+            {
+                cts.Cancel();
+                await Task.Delay(100, token);
+                return "لغو نشده";
+            },
+            answerResponse: "پاسخ [1].");
+
+        var service = new RagService(
+            new StubAccessService([collectionId]),
+            retriever,
+            CreatePromptBuilder(),
+            new CitationParser(),
+            chatClient,
+            db,
+            _ragOptions,
+            _aiOptions,
+            _normalizer,
+            NullLogger<RagService>.Instance);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.AskAsync(new AskRequest(userId, "سوال لغو شده؟", [collectionId], conv.Id, TopK: 5), cts.Token));
+        Assert.Empty(retriever.RecordedQuestions);
+    }
+
+    private static async Task<Conversation> SeedConversationWithMessagesAsync(
+        AppDbContext db,
+        string userId,
+        IReadOnlyList<(MessageRole Role, string Content, bool Degraded)> messages)
+    {
+        var user = new ApplicationUser
+        {
+            Id = userId,
+            UserName = $"{userId}@multiturn.local",
+            Email = $"{userId}@multiturn.local"
+        };
+        await db.Users.AddAsync(user);
+
+        var conv = new Conversation
+        {
+            Id = Guid.CreateVersion7(),
+            UserId = userId,
+            Title = "Multi-turn test",
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+        };
+        await db.Conversations.AddAsync(conv);
+
+        var baseTime = DateTimeOffset.UtcNow.AddMinutes(-5);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            await db.Messages.AddAsync(new Message
+            {
+                Id = Guid.CreateVersion7(),
+                ConversationId = conv.Id,
+                Role = messages[i].Role,
+                Content = messages[i].Content,
+                Degraded = messages[i].Degraded,
+                CreatedAt = baseTime.AddSeconds(i)
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return conv;
+    }
 }
 
 public sealed class RagServiceDegradedModeUnitTests
@@ -1141,6 +1630,62 @@ internal sealed class StubRetriever(RetrievalResult result) : IRetriever
         CancellationToken ct)
     {
         return Task.FromResult(result);
+    }
+}
+
+internal sealed class RecordingRetriever(RetrievalResult result) : IRetriever
+{
+    public List<string> RecordedQuestions { get; } = [];
+
+    public Task<RetrievalResult> RetrieveAsync(
+        string question,
+        IReadOnlyCollection<Guid> collectionIds,
+        int? topK,
+        CancellationToken ct)
+    {
+        RecordedQuestions.Add(question);
+        return Task.FromResult(result);
+    }
+}
+
+internal sealed class RecordingMultiTurnChatClient(
+    Func<string, CancellationToken, Task<string>> rewriteHandler,
+    string answerResponse) : IChatClient
+{
+    public List<string> Calls { get; } = [];
+    public ChatClientMetadata Metadata => new(nameof(RecordingMultiTurnChatClient));
+
+    public async Task<ChatResponse> GetResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var userText = messages.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+        Calls.Add(userText);
+
+        var responseText = userText.Contains("FOLLOW_UP_QUESTION:", StringComparison.Ordinal)
+            ? await rewriteHandler(userText, cancellationToken).ConfigureAwait(false)
+            : answerResponse;
+
+        return new ChatResponse(new ChatMessage(ChatRole.Assistant, responseText));
+    }
+
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatOptions? options = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var response = await GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(response.Text)] };
+    }
+
+    public object? GetService(Type serviceType, object? serviceKey = null)
+    {
+        return serviceKey == null && serviceType.IsInstanceOfType(this) ? this : null;
+    }
+
+    public void Dispose()
+    {
     }
 }
 

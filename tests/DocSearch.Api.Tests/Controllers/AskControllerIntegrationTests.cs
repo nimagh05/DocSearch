@@ -490,4 +490,124 @@ public sealed class AskControllerIntegrationTests(ApiTestFixture fixture)
         var problem = await patchResp.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions);
         Assert.Equal("validation.failed", problem.GetProperty("code").GetString());
     }
+
+    [Fact]
+    public async Task Ask_MultiTurn_ContextualizesQueryAndPersistsOriginalQuestion()
+    {
+        var collectionId = Guid.NewGuid();
+        await using (var db = fixture.CreateDbContext())
+        {
+            await db.Collections.AddAsync(new Collection
+            {
+                Id = collectionId,
+                Name = "Multi-turn RAG Test",
+                OwnerId = DevDatabaseSeeder.DefaultUserId,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.CollectionMembers.AddAsync(new CollectionMember
+            {
+                CollectionId = collectionId,
+                UserId = DevDatabaseSeeder.DefaultUserId,
+                Role = CollectionRole.Owner
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await SeedReadyDocumentWithChunkAsync(collectionId, "حداقل معدل مشروطی در مقطع کارشناسی ارشد ۱۴ است.");
+
+        var recordingClient = new MultiTurnTestChatClient(
+            rewrittenQuery: "حداقل معدل مشروطی در مقطع کارشناسی ارشد چقدر است؟",
+            answerText: "حداقل معدل مشروطی کارشناسی ارشد ۱۴ است [1].");
+
+        using var factory = fixture.CreateFactory(
+            configureServices: services =>
+            {
+                var existing = services.FirstOrDefault(d => d.ServiceType == typeof(IChatClient));
+                if (existing != null)
+                {
+                    services.Remove(existing);
+                }
+
+                services.AddSingleton<IChatClient>(recordingClient);
+            },
+            extraConfiguration: new Dictionary<string, string?>
+            {
+                ["Rag:MinSimilarity"] = "0.0"
+            });
+
+        using var client = factory.CreateClient();
+
+        // Turn 1 (single-turn: no rewrite call)
+        var resp1 = await client.PostAsJsonAsync(
+            "/api/v1/ask",
+            new AskRequestDto("حداقل معدل مشروطی کارشناسی چقدر است؟", [collectionId]));
+        Assert.Equal(HttpStatusCode.OK, resp1.StatusCode);
+        var data1 = await resp1.Content.ReadFromJsonAsync<AskResponse>(_jsonOptions);
+        Assert.NotNull(data1?.ConversationId);
+        Assert.Single(recordingClient.UserPrompts);
+
+        // Turn 2 (multi-turn: rewrite + history in answer prompt)
+        const string followUp = "برای ارشد چطور؟";
+        var resp2 = await client.PostAsJsonAsync(
+            "/api/v1/ask",
+            new AskRequestDto(followUp, [collectionId], ConversationId: data1.ConversationId));
+        Assert.Equal(HttpStatusCode.OK, resp2.StatusCode);
+        var data2 = await resp2.Content.ReadFromJsonAsync<AskResponse>(_jsonOptions);
+        Assert.NotNull(data2);
+        Assert.Equal(data1.ConversationId, data2.ConversationId);
+        Assert.False(data2.NotFound);
+        Assert.False(data2.Degraded);
+
+        Assert.Equal(3, recordingClient.UserPrompts.Count);
+        Assert.Contains("CONVERSATION_HISTORY:", recordingClient.UserPrompts[1]);
+        Assert.Contains("FOLLOW_UP_QUESTION: برای ارشد چطور؟", recordingClient.UserPrompts[1]);
+        Assert.Contains("CONVERSATION_HISTORY", recordingClient.UserPrompts[2]);
+        Assert.Contains("QUESTION: برای ارشد چطور؟", recordingClient.UserPrompts[2]);
+
+        var msgsResp = await client.GetAsync($"/api/v1/conversations/{data1.ConversationId}/messages");
+        Assert.Equal(HttpStatusCode.OK, msgsResp.StatusCode);
+        var messages = await msgsResp.Content.ReadFromJsonAsync<List<ConversationMessageDto>>(_jsonOptions);
+        Assert.NotNull(messages);
+        Assert.Equal(4, messages.Count);
+        Assert.Equal(followUp, messages[2].Content);
+    }
+
+    private sealed class MultiTurnTestChatClient(string rewrittenQuery, string answerText) : IChatClient
+    {
+        public List<string> UserPrompts { get; } = [];
+        public ChatClientMetadata Metadata => new(nameof(MultiTurnTestChatClient));
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            var userText = messages.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty;
+            UserPrompts.Add(userText);
+
+            var reply = userText.Contains("FOLLOW_UP_QUESTION:", StringComparison.Ordinal)
+                ? rewrittenQuery
+                : answerText;
+
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, reply)));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            var response = await GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(response.Text)] };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null)
+        {
+            return serviceKey == null && serviceType.IsInstanceOfType(this) ? this : null;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
 }
