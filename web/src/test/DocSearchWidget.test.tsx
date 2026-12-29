@@ -38,6 +38,54 @@ function getShadowQueries(el: WidgetEl) {
   };
 }
 
+function createByteStream(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+        await Promise.resolve();
+      }
+      controller.close();
+    },
+  });
+}
+
+function createMockMatchMedia(initialDark: boolean) {
+  let matches = initialDark;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+
+  const mediaQuery = {
+    media: '(prefers-color-scheme: dark)',
+    get matches() {
+      return matches;
+    },
+    onchange: null,
+    addEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+      if (type === 'change' && typeof listener === 'function') {
+        listeners.add(listener as (event: MediaQueryListEvent) => void);
+      }
+    }),
+    removeEventListener: vi.fn((type: string, listener: EventListenerOrEventListenerObject) => {
+      if (type === 'change' && typeof listener === 'function') {
+        listeners.delete(listener as (event: MediaQueryListEvent) => void);
+      }
+    }),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  } as unknown as MediaQueryList;
+
+  const setMatches = (next: boolean) => {
+    matches = next;
+    const event = { matches: next, media: '(prefers-color-scheme: dark)' } as MediaQueryListEvent;
+    for (const listener of Array.from(listeners)) {
+      listener(event);
+    }
+  };
+
+  return { mediaQuery, setMatches, listenerCount: () => listeners.size };
+}
+
 afterEach(() => {
   document.body.innerHTML = '';
 });
@@ -62,7 +110,15 @@ describe('<docsearch-widget> Custom Element', () => {
     expect(styleEl).not.toBeNull();
     expect(styleEl?.textContent).toContain(':host');
     expect(styleEl?.textContent).toContain('all: initial');
-    expect(styleEl?.textContent).toContain('--color-primary: #1e3a5f');
+    expect(styleEl?.textContent).toContain('--bg-canvas: #f8fafc');
+    expect(styleEl?.textContent).toContain('--brand-primary: #1d4ed8');
+    expect(styleEl?.textContent).toContain('--brand-accent: #0f766e');
+    expect(styleEl?.textContent).toContain('--bg-canvas: #0b1120');
+    expect(styleEl?.textContent).toContain('--brand-primary: #3b82f6');
+    expect(styleEl?.textContent).toContain('--brand-accent: #14b8a6');
+    expect(styleEl?.textContent).toContain('@media (prefers-color-scheme: dark)');
+    expect(styleEl?.textContent).toContain(":host([theme='dark'])");
+    expect(styleEl?.textContent).toContain(":host(:not([theme='light']))");
     expect(styleEl?.textContent).toContain('.ds-widget-root');
     expect(styleEl?.textContent).toContain('font-family: var(--font-sans)');
 
@@ -189,6 +245,7 @@ describe('<docsearch-widget> Custom Element', () => {
     const el = await mountWidget({
       'api-url': 'https://docs.university.ac.ir///',
       'collection-ids': ` ${COL_1} , ${COL_2} , ${COL_1} `,
+      stream: 'false',
     });
 
     await act(async () => {
@@ -339,6 +396,7 @@ describe('<docsearch-widget> Custom Element', () => {
     const el = await mountWidget({
       'api-url': 'http://localhost:5000',
       'collection-ids': COL_1,
+      stream: 'false',
     });
     await act(async () => {
       el.token = 'token-v1';
@@ -464,7 +522,7 @@ describe('<docsearch-widget> Custom Element', () => {
     });
 
     // Missing config check (no token, no collection-ids)
-    const el = await mountWidget({ 'api-url': 'http://localhost:5000' });
+    const el = await mountWidget({ 'api-url': 'http://localhost:5000', stream: 'false' });
     const { queries } = getShadowQueries(el);
     expect(queries.getByRole('alert')).toHaveTextContent(fa.widget.missingCollectionIds);
 
@@ -540,5 +598,313 @@ describe('<docsearch-widget> Custom Element', () => {
     const { queries } = getShadowQueries(el);
     fireEvent.input(queries.getByLabelText(fa.chat.questionLabel), { target: { value: 'تست' } });
     expect(() => el.remove()).not.toThrow();
+  });
+
+  it('supports reactive theme="light" | "dark" | "auto" inside Shadow DOM and respects prefers-color-scheme: dark without storage', async () => {
+    const mockMedia = createMockMatchMedia(true);
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockReturnValue(mockMedia.mediaQuery),
+    });
+
+    try {
+      const el = await mountWidget({
+        'api-url': 'http://localhost:5000',
+        'collection-ids': COL_1,
+        token: 'jwt-theme',
+      });
+
+      const { container } = getShadowQueries(el);
+      const shell = container.querySelector('.ds-widget-shell');
+
+      // Default omitted theme is "auto" and follows OS dark mode
+      expect(el.theme).toBe('auto');
+      expect(container).toHaveAttribute('data-theme-mode', 'auto');
+      expect(container).toHaveAttribute('data-theme', 'dark');
+      expect(shell).toHaveAttribute('data-theme', 'dark');
+      expect(mockMedia.listenerCount()).toBe(1);
+
+      // Explicit light overrides OS dark preference
+      await act(async () => {
+        el.setAttribute('theme', 'light');
+      });
+      expect(el.theme).toBe('light');
+      expect(container).toHaveAttribute('data-theme-mode', 'light');
+      expect(container).toHaveAttribute('data-theme', 'light');
+      expect(shell).toHaveAttribute('data-theme', 'light');
+      expect(mockMedia.listenerCount()).toBe(0);
+
+      // Explicit dark
+      await act(async () => {
+        el.setAttribute('theme', 'dark');
+      });
+      expect(el.theme).toBe('dark');
+      expect(container).toHaveAttribute('data-theme-mode', 'dark');
+      expect(container).toHaveAttribute('data-theme', 'dark');
+      expect(shell).toHaveAttribute('data-theme', 'dark');
+
+      // Reactive property switch back to "auto" reacts to matchMedia changes
+      await act(async () => {
+        el.theme = 'auto';
+      });
+      expect(el.getAttribute('theme')).toBe('auto');
+      expect(container).toHaveAttribute('data-theme-mode', 'auto');
+      expect(container).toHaveAttribute('data-theme', 'dark');
+      expect(mockMedia.listenerCount()).toBe(1);
+
+      await act(async () => {
+        mockMedia.setMatches(false);
+      });
+      expect(container).toHaveAttribute('data-theme', 'light');
+      expect(shell).toHaveAttribute('data-theme', 'light');
+
+      await act(async () => {
+        mockMedia.setMatches(true);
+      });
+      expect(container).toHaveAttribute('data-theme', 'dark');
+      expect(shell).toHaveAttribute('data-theme', 'dark');
+
+      // Invalid attribute value normalizes safely to "auto"
+      await act(async () => {
+        el.setAttribute('theme', 'sepia');
+      });
+      expect(el.theme).toBe('auto');
+      expect(container).toHaveAttribute('data-theme-mode', 'auto');
+
+      // Zero storage mutations & clean listener teardown on disconnect
+      expect(window.localStorage.length).toBe(0);
+      expect(window.sessionStorage.length).toBe(0);
+      el.remove();
+      expect(mockMedia.listenerCount()).toBe(0);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('streams SSE meta -> delta -> done with split UTF-8 Persian chunks and supports Stop via AbortController', async () => {
+    const user = userEvent.setup();
+    const encoder = new TextEncoder();
+
+    const ssePayload = [
+      ': heartbeat\r\n\r\n',
+      'event: meta\r\n',
+      'data: {"conversationId":"conv-stream-1","sources":[{"index":1,"documentId":"doc-s1","fileName":"guide.pdf","page":4,"sectionTitle":"ماده ۴","snippet":"سقف مجاز ۲۰ واحد است.","score":0.93}]}\r\n\r\n',
+      'event: delta\r\n',
+      'data: {"text":"سقف مجاز "}\r\n\r\n',
+      'event: delta\r\n',
+      'data: {"text":"۲۰ واحد است [1]."}\r\n\r\n',
+      'event: done\r\n',
+      'data: {"conversationId":"conv-stream-1","answer":"سقف مجاز ۲۰ واحد است [1].","notFound":false,"degraded":false,"sources":[{"index":1,"documentId":"doc-s1","fileName":"guide.pdf","page":4,"sectionTitle":"ماده ۴","snippet":"سقف مجاز ۲۰ واحد است.","score":0.93}],"embedRetrieveMs":120,"llmMs":450}\r\n\r\n',
+    ].join('');
+
+    const fullBytes = encoder.encode(ssePayload);
+    const slicedChunks: Uint8Array[] = [];
+    for (let i = 0; i < fullBytes.length; i += 7) {
+      slicedChunks.push(fullBytes.slice(i, i + 7));
+    }
+
+    let requestCount = 0;
+    let secondSignal: AbortSignal | undefined;
+    let secondBody: { conversationId?: string | null } | null = null;
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      requestCount += 1;
+      requestedUrls.push(String(input));
+
+      if (requestCount === 1) {
+        return new Response(createByteStream(slicedChunks), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+
+      secondSignal = init?.signal ?? undefined;
+      secondBody = JSON.parse(String(init?.body)) as { conversationId?: string | null };
+
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('event: delta\ndata: {"text":"بخش اول پاسخ"}\n\n'));
+        },
+      });
+      return new Response(hangingStream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+
+    const el = await mountWidget({
+      'api-url': 'https://docs.university.ac.ir',
+      'collection-ids': COL_1,
+    });
+    await act(async () => {
+      el.token = 'jwt-stream';
+    });
+
+    const { queries } = getShadowQueries(el);
+    const textbox = queries.getByLabelText(fa.chat.questionLabel);
+
+    fireEvent.change(textbox, { target: { value: 'سقف واحد مجاز چیست؟' } });
+    await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+
+    await waitFor(() => {
+      expect(
+        queries.getByText(/سقف مجاز ۲۰ واحد است/, { selector: '.answer-paragraph' }),
+      ).toBeInTheDocument();
+      expect(queries.getByRole('button', { name: fa.chat.citationAriaLabel(1) })).toBeInTheDocument();
+      expect(queries.getByText('guide.pdf')).toBeInTheDocument();
+      expect(queries.getByRole('button', { name: fa.chat.copyAnswer })).toBeInTheDocument();
+    });
+    expect(requestedUrls[0]).toBe('https://docs.university.ac.ir/api/v1/ask/stream');
+
+    // Second request: abort mid-stream with Stop button and verify partial content is kept
+    fireEvent.change(textbox, { target: { value: 'تبصره دوم چیست؟' } });
+    await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+
+    expect(await queries.findByText(/بخش اول پاسخ/)).toBeInTheDocument();
+    expect(secondBody?.conversationId).toBe('conv-stream-1');
+    const stopBtn = queries.getByRole('button', { name: fa.chat.stopGenerating });
+    await user.click(stopBtn);
+
+    await waitFor(() => {
+      expect(secondSignal?.aborted).toBe(true);
+      expect(queries.getByText(fa.chat.generationStopped)).toBeInTheDocument();
+      expect(queries.getByRole('button', { name: fa.chat.sendButton })).toBeInTheDocument();
+    });
+    // Partial streamed content stays visible after stop
+    expect(queries.getByText(/بخش اول پاسخ/)).toBeInTheDocument();
+  });
+
+  it('falls back to POST /api/v1/ask on 404, 405, and non-SSE responses, but does not fall back on domain collection-not-found 404', async () => {
+    const user = userEvent.setup();
+    let scenario: 'route-404' | 'method-405' | 'non-sse' | 'domain-404' = 'route-404';
+    const calls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+
+      if (url.endsWith('/api/v1/ask/stream')) {
+        if (scenario === 'route-404') {
+          return new Response('', { status: 404 });
+        }
+        if (scenario === 'method-405') {
+          return new Response('Method Not Allowed', { status: 405 });
+        }
+        if (scenario === 'non-sse') {
+          return new Response('<html>older proxy</html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            status: 404,
+            code: 'resource.not_found',
+            detail: 'None of the requested collections were found or visible.',
+          }),
+          { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }
+
+      if (url.endsWith('/api/v1/ask')) {
+        return new Response(
+          JSON.stringify({
+            answer: `پاسخ بازیابی‌شده (${scenario})`,
+            notFound: false,
+            degraded: false,
+            conversationId: `conv-${scenario}`,
+            sources: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const el = await mountWidget({
+      'api-url': 'http://localhost:5000',
+      'collection-ids': COL_1,
+      token: 'jwt-fallback',
+    });
+    const { queries } = getShadowQueries(el);
+    const textbox = queries.getByLabelText(fa.chat.questionLabel);
+
+    for (const nextScenario of ['route-404', 'method-405', 'non-sse'] as const) {
+      calls.length = 0;
+      scenario = nextScenario;
+      fireEvent.change(textbox, { target: { value: `پرسش تست ${nextScenario}` } });
+      await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+
+      expect(await queries.findByText(`پاسخ بازیابی‌شده (${nextScenario})`)).toBeInTheDocument();
+      expect(calls).toEqual([
+        'http://localhost:5000/api/v1/ask/stream',
+        'http://localhost:5000/api/v1/ask',
+      ]);
+    }
+
+    // Domain collection-not-found 404 on v2 backend must NOT double-request /api/v1/ask
+    calls.length = 0;
+    scenario = 'domain-404';
+    fireEvent.change(textbox, { target: { value: 'پرسش بدون مجموعه قابل دسترسی' } });
+    await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+
+    expect(await queries.findByText(fa.errors.askCollectionsNotFound)).toBeInTheDocument();
+    expect(calls).toEqual(['http://localhost:5000/api/v1/ask/stream']);
+  });
+
+  it('handles mid-stream error events and premature stream closure cleanly', async () => {
+    const user = userEvent.setup();
+    const encoder = new TextEncoder();
+    let call = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      call += 1;
+      if (call === 1) {
+        const errorStream = createByteStream([
+          encoder.encode('event: delta\ndata: {"text":"ابتدای پاسخ"}\n\n'),
+          encoder.encode(
+            'event: error\ndata: {"code":"llm.stream_interrupted","detail":"Stream interrupted."}\n\n',
+          ),
+        ]);
+        return new Response(errorStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+
+      const truncatedStream = createByteStream([
+        encoder.encode('event: delta\ndata: {"text":"پاسخ ناتمام"}\n\n'),
+      ]);
+      return new Response(truncatedStream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+
+    const el = await mountWidget({
+      'api-url': 'http://localhost:5000',
+      'collection-ids': COL_1,
+      token: 'jwt-errors',
+    });
+    const { queries } = getShadowQueries(el);
+    const textbox = queries.getByLabelText(fa.chat.questionLabel);
+
+    fireEvent.change(textbox, { target: { value: 'تست خطای میان استریم' } });
+    await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+    expect(await queries.findByText(fa.errors.streamInterrupted)).toBeInTheDocument();
+    expect(queries.getByText(/ابتدای پاسخ/)).toBeInTheDocument();
+
+    fireEvent.change(textbox, { target: { value: 'تست قطع زودهنگام استریم' } });
+    await user.click(queries.getByRole('button', { name: fa.chat.sendButton }));
+    expect(await queries.findByText(fa.chat.streamInterruptedTitle)).toBeInTheDocument();
+    expect(queries.getByText(/پاسخ ناتمام/)).toBeInTheDocument();
   });
 });

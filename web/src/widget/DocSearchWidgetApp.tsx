@@ -22,10 +22,12 @@ import {
 import { SourceCard } from '../components/SourceCard';
 import { fa, formatPersianNumber } from '../i18n/fa';
 import {
+  isAbortError,
   normalizeApiBaseUrl,
   openPdfBlob,
   parseCollectionIds,
   widgetAsk,
+  widgetAskStream,
   widgetDownloadDocument,
   type ParsedApiBaseUrl,
 } from './widgetClient';
@@ -36,6 +38,9 @@ export interface DocSearchWidgetAppProps {
   collectionIds: string;
   widgetTitle: string;
   placeholder: string;
+  theme?: 'light' | 'dark' | 'auto';
+  resolvedTheme?: 'light' | 'dark';
+  enableStreaming?: boolean;
 }
 
 interface WidgetMessage {
@@ -45,6 +50,25 @@ interface WidgetMessage {
   notFound: boolean;
   degraded: boolean;
   sources: SourceCitationDto[];
+  isStreaming?: boolean;
+  streamStatus?: 'retrieving' | 'streaming';
+  stopped?: boolean;
+  interrupted?: boolean;
+}
+
+function StopIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className="ui-icon"
+    >
+      <rect x="6" y="6" width="12" height="12" rx="2" ry="2" />
+    </svg>
+  );
 }
 
 function getComposerDirection(text: string): 'rtl' | 'ltr' {
@@ -92,11 +116,15 @@ export function DocSearchWidgetApp({
   collectionIds,
   widgetTitle,
   placeholder,
+  theme = 'auto',
+  resolvedTheme = 'light',
+  enableStreaming = true,
 }: DocSearchWidgetAppProps) {
   const instanceId = useId();
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesListRef = useRef<HTMLDivElement | null>(null);
   const askAbortRef = useRef<AbortController | null>(null);
+  const stoppedControllerRef = useRef<AbortController | null>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const messageSeqRef = useRef(0);
@@ -114,6 +142,7 @@ export function DocSearchWidgetApp({
   const [question, setQuestion] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isAsking, setIsAsking] = useState(false);
+  const [stoppedNotice, setStoppedNotice] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [pdfError, setPdfError] = useState<unknown>(null);
   const [activeCitation, setActiveCitation] = useState<{ messageId: string; index: number } | null>(
@@ -122,10 +151,14 @@ export function DocSearchWidgetApp({
   const [downloadingSourceKey, setDownloadingSourceKey] = useState<string | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
 
+  const lastMessageContentLength =
+    messages.length > 0 ? messages[messages.length - 1].content.length : 0;
+
   // Abort in-flight requests and reset conversation state when API URL or collection scope changes.
   useEffect(() => {
     if (prevScopeKeyRef.current !== scopeKey) {
       prevScopeKeyRef.current = scopeKey;
+      stoppedControllerRef.current = null;
       askAbortRef.current?.abort();
       askAbortRef.current = null;
       pdfAbortRef.current?.abort();
@@ -133,6 +166,7 @@ export function DocSearchWidgetApp({
       setConversationId(null);
       setMessages([]);
       setIsAsking(false);
+      setStoppedNotice(false);
       setDownloadingSourceKey(null);
       setActiveCitation(null);
       setError(null);
@@ -165,12 +199,13 @@ export function DocSearchWidgetApp({
     if (listEl) {
       listEl.scrollTop = listEl.scrollHeight;
     }
-  }, [messages.length, isAsking]);
+  }, [messages.length, lastMessageContentLength, isAsking]);
 
   const effectiveTitle = widgetTitle.trim() || fa.widget.defaultTitle;
   const effectivePlaceholder = placeholder.trim() || fa.chat.questionPlaceholder;
 
   const handleNewConversation = () => {
+    stoppedControllerRef.current = null;
     askAbortRef.current?.abort();
     askAbortRef.current = null;
     pdfAbortRef.current?.abort();
@@ -181,9 +216,40 @@ export function DocSearchWidgetApp({
     setValidationError(null);
     setError(null);
     setPdfError(null);
+    setStoppedNotice(false);
     setActiveCitation(null);
     setIsAsking(false);
     setDownloadingSourceKey(null);
+  };
+
+  const handleStopGenerating = () => {
+    const activeController = askAbortRef.current;
+    if (!activeController) {
+      return;
+    }
+    stoppedControllerRef.current = activeController;
+    askAbortRef.current = null;
+    activeController.abort();
+    setIsAsking(false);
+    setStoppedNotice(true);
+    setMessages((prev) =>
+      prev.flatMap((msg) => {
+        if (!msg.isStreaming) {
+          return [msg];
+        }
+        if (msg.content.trim().length > 0 || msg.sources.length > 0) {
+          return [
+            {
+              ...msg,
+              isStreaming: false,
+              streamStatus: undefined,
+              stopped: true,
+            },
+          ];
+        }
+        return [];
+      }),
+    );
   };
 
   const handleCopyAnswer = async (msg: WidgetMessage) => {
@@ -242,7 +308,7 @@ export function DocSearchWidgetApp({
       });
       openPdfBlob(blob, fileName);
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (isAbortError(err)) {
         return;
       }
       setPdfError(err);
@@ -265,6 +331,7 @@ export function DocSearchWidgetApp({
       return;
     }
 
+    stoppedControllerRef.current = null;
     askAbortRef.current?.abort();
     const controller = new AbortController();
     askAbortRef.current = controller;
@@ -272,31 +339,208 @@ export function DocSearchWidgetApp({
     setValidationError(null);
     setError(null);
     setPdfError(null);
+    setStoppedNotice(false);
     setIsAsking(true);
 
+    const requestPayload = {
+      question: trimmed,
+      collectionIds: parsedCollectionIds,
+      conversationId,
+    };
+
     const userMsgId = `u-${++messageSeqRef.current}`;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: userMsgId,
-        role: 'user',
-        content: trimmed,
-        notFound: false,
-        degraded: false,
-        sources: [],
-      },
-    ]);
+    const assistantMsgId = enableStreaming ? `a-${++messageSeqRef.current}` : null;
+
+    setMessages((prev) => {
+      const next: WidgetMessage[] = [
+        ...prev,
+        {
+          id: userMsgId,
+          role: 'user',
+          content: trimmed,
+          notFound: false,
+          degraded: false,
+          sources: [],
+        },
+      ];
+      if (assistantMsgId) {
+        next.push({
+          id: assistantMsgId,
+          role: 'assistant',
+          content: '',
+          notFound: false,
+          degraded: false,
+          sources: [],
+          isStreaming: true,
+          streamStatus: 'retrieving',
+        });
+      }
+      return next;
+    });
     setQuestion('');
 
+    let receivedAnyStreamData = false;
+
     try {
+      if (enableStreaming && assistantMsgId) {
+        let accumulatedText = '';
+        let streamSources: SourceCitationDto[] = [];
+        let receivedDone = false;
+        let receivedError = false;
+
+        const streamOutcome = await widgetAskStream({
+          apiUrl: parsedApi.baseUrl,
+          token: trimmedToken,
+          payload: requestPayload,
+          signal: controller.signal,
+          onMeta: (meta) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            receivedAnyStreamData = true;
+            if (meta.conversationId) {
+              setConversationId(meta.conversationId);
+            }
+            streamSources = meta.sources ?? [];
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      sources: streamSources,
+                      streamStatus: 'streaming',
+                    }
+                  : m,
+              ),
+            );
+          },
+          onDelta: (delta) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            receivedAnyStreamData = true;
+            accumulatedText += delta.text;
+            const currentText = accumulatedText;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: currentText,
+                      streamStatus: 'streaming',
+                    }
+                  : m,
+              ),
+            );
+          },
+          onDone: (done) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            receivedDone = true;
+            receivedAnyStreamData = true;
+            if (done.conversationId) {
+              setConversationId(done.conversationId);
+            }
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: done.answer ?? accumulatedText,
+                      notFound: done.notFound,
+                      degraded: done.degraded,
+                      sources: done.sources ?? streamSources,
+                      isStreaming: false,
+                      streamStatus: undefined,
+                    }
+                  : m,
+              ),
+            );
+            setActiveCitation(null);
+          },
+          onError: (streamErr) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            receivedError = true;
+            if (accumulatedText.trim().length > 0 || streamSources.length > 0) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        isStreaming: false,
+                        streamStatus: undefined,
+                      }
+                    : m,
+                ),
+              );
+            } else {
+              setMessages((prev) => prev.filter((m) => m.id !== assistantMsgId));
+            }
+            setError(
+              new ApiError({
+                status: 0,
+                code: streamErr.code,
+                detail: streamErr.detail,
+              }),
+            );
+          },
+        });
+
+        if (streamOutcome === 'fallback') {
+          const response = await widgetAsk({
+            apiUrl: parsedApi.baseUrl,
+            token: trimmedToken,
+            payload: requestPayload,
+            signal: controller.signal,
+          });
+
+          if (response.conversationId) {
+            setConversationId(response.conversationId);
+          }
+
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    content: response.answer ?? '',
+                    notFound: response.notFound,
+                    degraded: response.degraded,
+                    sources: response.sources ?? [],
+                    isStreaming: false,
+                    streamStatus: undefined,
+                  }
+                : m,
+            ),
+          );
+          setActiveCitation(null);
+          return;
+        }
+
+        if (!receivedDone && !receivedError && !controller.signal.aborted) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    isStreaming: false,
+                    streamStatus: undefined,
+                    interrupted: true,
+                  }
+                : m,
+            ),
+          );
+        }
+        return;
+      }
+
       const response = await widgetAsk({
         apiUrl: parsedApi.baseUrl,
         token: trimmedToken,
-        payload: {
-          question: trimmed,
-          collectionIds: parsedCollectionIds,
-          conversationId,
-        },
+        payload: requestPayload,
         signal: controller.signal,
       });
 
@@ -304,11 +548,11 @@ export function DocSearchWidgetApp({
         setConversationId(response.conversationId);
       }
 
-      const assistantMsgId = `a-${++messageSeqRef.current}`;
+      const fallbackAssistantId = `a-${++messageSeqRef.current}`;
       setMessages((prev) => [
         ...prev,
         {
-          id: assistantMsgId,
+          id: fallbackAssistantId,
           role: 'assistant',
           content: response.answer ?? '',
           notFound: response.notFound,
@@ -318,11 +562,31 @@ export function DocSearchWidgetApp({
       ]);
       setActiveCitation(null);
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (isAbortError(err) || controller.signal.aborted) {
+        if (stoppedControllerRef.current === controller) {
+          stoppedControllerRef.current = null;
+        }
         return;
       }
-      setMessages((prev) => prev.filter((m) => m.id !== userMsgId));
-      setQuestion(trimmed);
+      if (assistantMsgId && receivedAnyStreamData) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  isStreaming: false,
+                  streamStatus: undefined,
+                  interrupted: true,
+                }
+              : m,
+          ),
+        );
+      } else {
+        setMessages((prev) =>
+          prev.filter((m) => m.id !== userMsgId && (!assistantMsgId || m.id !== assistantMsgId)),
+        );
+        setQuestion(trimmed);
+      }
       setError(err);
     } finally {
       if (askAbortRef.current === controller) {
@@ -334,7 +598,9 @@ export function DocSearchWidgetApp({
 
   const handleFormSubmit = (event: FormEvent) => {
     event.preventDefault();
-    void submitQuestion();
+    if (!isAsking) {
+      void submitQuestion();
+    }
   };
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -347,9 +613,15 @@ export function DocSearchWidgetApp({
   };
 
   const questionInputId = `ds-question-${instanceId}`;
+  const hasStreamingAssistantMessage = messages.some((m) => m.isStreaming);
 
   return (
-    <div ref={rootContainerRef} className="ds-widget-shell">
+    <div
+      ref={rootContainerRef}
+      className="ds-widget-shell"
+      data-theme-mode={theme}
+      data-theme={resolvedTheme}
+    >
       <header className="ds-widget-header">
         <div className="ds-widget-brand">
           <SparklesIcon />
@@ -409,12 +681,14 @@ export function DocSearchWidgetApp({
                 className={`card message-card ${msg.role === 'user' ? 'message-card-user' : ''}`}
               >
                 <div className="message-header-row">
-                  <span className="message-role">
+                  <span
+                    className={`message-role ${msg.role === 'user' ? 'message-role-user' : ''}`}
+                  >
                     {msg.role === 'assistant' && <SparklesIcon />}
                     <span>{msg.role === 'user' ? fa.chat.userLabel : fa.chat.assistantLabel}</span>
                   </span>
 
-                  {msg.role === 'assistant' && !msg.notFound && msg.content && (
+                  {msg.role === 'assistant' && !msg.isStreaming && !msg.notFound && msg.content && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm message-copy-btn"
@@ -445,6 +719,25 @@ export function DocSearchWidgetApp({
                       </div>
                     )}
 
+                    {msg.isStreaming && (
+                      <div className="ds-widget-stream-status" role="status">
+                        <span className="ds-widget-stream-dot" aria-hidden="true" />
+                        <span>
+                          {msg.streamStatus === 'streaming'
+                            ? fa.chat.streamingStatus
+                            : fa.chat.retrievingStatus}
+                        </span>
+                      </div>
+                    )}
+
+                    {msg.isStreaming && !msg.content && (
+                      <div className="thinking-dots" aria-hidden="true">
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                    )}
+
                     {!msg.notFound && msg.content && (
                       <CitationText
                         text={msg.content}
@@ -454,6 +747,21 @@ export function DocSearchWidgetApp({
                         }
                         onSelectSource={(idx) => handleSelectCitation(msg.id, idx)}
                       />
+                    )}
+
+                    {msg.interrupted && (
+                      <div className="alert alert-warning" role="alert">
+                        <div className="alert-content">
+                          <p className="alert-title">{fa.chat.streamInterruptedTitle}</p>
+                          <p className="alert-detail">{fa.chat.streamInterruptedDescription}</p>
+                        </div>
+                      </div>
+                    )}
+
+                    {msg.stopped && (
+                      <p className="ds-widget-stopped-note" role="status">
+                        {fa.chat.generationStopped}
+                      </p>
                     )}
 
                     {msg.sources.length > 0 && (
@@ -489,7 +797,7 @@ export function DocSearchWidgetApp({
             ))
           )}
 
-          {isAsking && (
+          {isAsking && !hasStreamingAssistantMessage && (
             <article className="card message-card" role="status" aria-live="polite">
               <span className="message-role">
                 <SparklesIcon />
@@ -502,6 +810,12 @@ export function DocSearchWidgetApp({
               </div>
               <span className="sr-only">{fa.chat.sendingButton}</span>
             </article>
+          )}
+
+          {stoppedNotice && !messages.some((m) => m.stopped) && (
+            <p className="ds-widget-stopped-note" role="status">
+              {fa.chat.generationStopped}
+            </p>
           )}
         </div>
 
@@ -543,14 +857,21 @@ export function DocSearchWidgetApp({
               <span className="field-hint">{fa.chat.questionLengthHint}</span>
             )}
 
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isAsking}
-            >
-              <SendIcon />
-              <span>{isAsking ? fa.chat.sendingButton : fa.chat.sendButton}</span>
-            </button>
+            {isAsking ? (
+              <button
+                type="button"
+                className="btn btn-stop"
+                onClick={handleStopGenerating}
+              >
+                <StopIcon />
+                <span>{fa.chat.stopGenerating}</span>
+              </button>
+            ) : (
+              <button type="submit" className="btn btn-primary">
+                <SendIcon />
+                <span>{fa.chat.sendButton}</span>
+              </button>
+            )}
           </div>
         </form>
       </div>
