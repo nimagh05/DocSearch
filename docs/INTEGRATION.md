@@ -18,6 +18,7 @@ This guide explains how the university website / portal engineering team can int
   - When deploying DocSearch behind Nginx, Caddy, Traefik, or a campus reverse proxy, `DocSearch.Api` preserves ASP.NET Core's default loopback-only proxy trust (`ForwardLimit=1`). Spoofed `X-Forwarded-For` headers from untrusted clients are ignored.
   - Add your reverse proxy's IP or subnet to `Network:TrustedProxyCidrs` (e.g. `Network__TrustedProxyCidrs__0=172.18.0.0/16` or the exact proxy host IP `10.0.1.10/32`) so `X-Forwarded-For` and `X-Forwarded-Proto` accurately populate client IPs for auth rate limiting and audit logging.
   - Ensure the proxy allows at least `client_max_body_size 64m;` (matching DocSearch's `Storage:MaxUploadMb=50` + multipart overhead) and `proxy_read_timeout 180s;` for OCR/LLM calls.
+  - For Server-Sent Events (`POST /api/v1/ask/stream`), add a dedicated exact-match Nginx block **above** `location /api/` with buffering disabled (see §3.1 below).
 
 ---
 
@@ -92,6 +93,43 @@ Key codes: `validation.failed` (400), `auth.invalid_credentials` / `auth.unautho
 - **Defaults:** `/auth/*` (`10/min` per `IP:account` and `100/min` per IP), `/ask` (`30/min` per user), document upload (`20/hr` per user).
 - **Important for portal BFF / Nginx:** Because `Program.cs` does not call `WithExposedHeaders("Retry-After")` on CORS, cross-origin browser `fetch` calls cannot read `Retry-After` directly. Serving DocSearch behind a **same-origin reverse proxy** (like `web/nginx.conf` mounting `/api/` on the portal origin) or proxying via the portal backend ensures `Retry-After` is always readable.
 
+### 3.1 Streaming Answers via SSE (`POST /api/v1/ask/stream`)
+
+For incremental token rendering and lower perceived latency, use the additive SSE endpoint documented in [ADR 0013](adr/0013-sse-streaming-protocol.md). It accepts the exact same request body (`AskRequestDto`), authentication, and rate-limit policy as `POST /api/v1/ask`.
+
+- **Pre-stream errors (`400`, `401`, `404`, `429`):** Returned as standard RFC 7807 `application/problem+json` **before** SSE headers are committed.
+- **Stream headers (`200 OK`):** `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache`, and `X-Accel-Buffering: no`.
+- **SSE event types:**
+
+| Event | JSON Payload (camelCase) | Description |
+|---|---|---|
+| `meta` | `{ "conversationId": "<guid>", "sources": [SourceCitationDto] }` | Emitted immediately after retrieval, before LLM streaming starts. Skipped on pre-LLM `notFound`. |
+| `delta` | `{ "text": "<chunk>" }` | Incremental text chunk from the chat model. Render safely as plain text or escaped Markdown. |
+| `done` | `{ "conversationId", "answer", "notFound", "degraded", "sources", "embedRetrieveMs", "llmMs" }` | Terminal event containing the citation-validated final answer (or `null` if `degraded: true`) and renumbered `sources`. |
+| `error` | `{ "code": "<string>", "detail": "<string>" }` | Terminal event only for failures occurring **after** streaming began (`llm.stream_interrupted` or `server.error`). |
+
+- **Reverse proxy buffering (Nginx):** Disable proxy/request buffering on the exact SSE path so `delta` frames flush immediately (`web/nginx.conf`):
+
+```nginx
+location = /api/v1/ask/stream {
+    proxy_pass http://api:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_request_buffering off;
+    chunked_transfer_encoding on;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+}
+```
+
+- **Inline PDF viewing:** `GET /api/v1/documents/{id}/file?inline=true` returns `Content-Disposition: inline` with range support (`enableRangeProcessing: true`) for embedded preview drawers (`#page=N`).
+
 ---
 
 ## 4. CORS Configuration (Cross-Origin Portals)
@@ -120,6 +158,8 @@ DocSearch provides a standalone Custom Element (`<docsearch-widget>`) built via 
   id="university-docsearch"
   api-url="https://docs.university.ac.ir"
   collection-ids="0196f8c0-0000-7000-8000-000000000001"
+  theme="auto"
+  stream="true"
   widget-title="پرسش از آیین‌نامه‌های دانشگاه"
   placeholder="پرسش خود را درباره آیین‌نامه بنویسید..."
 ></docsearch-widget>
@@ -139,6 +179,8 @@ DocSearch provides a standalone Custom Element (`<docsearch-widget>`) built via 
 | `collection-ids` | `collectionIds` | Yes | Comma-separated GUID list (`1..20` items, trimmed and deduplicated; JS setter also accepts `string[]`). Changing it aborts any in-flight request and resets `conversationId`. |
 | `widget-title` | `widgetTitle` | No | Header title inside the widget (default: `دستیار جستجوی اسناد`). Uses `widget-title` instead of `title` to avoid native browser hover tooltips. |
 | `placeholder` | `placeholder` | No | Question input placeholder text (default Persian prompt). |
+| `theme` | `theme` | No | Visual palette: `"light"`, `"dark"`, or `"auto"` (default: `"auto"`). Follows `prefers-color-scheme: dark` reactively in `auto` mode; explicit `"light"` / `"dark"` overrides OS preference. Updates live via attribute or JS property. |
+| `stream` | `stream` | No | Enables SSE streaming via `POST /api/v1/ask/stream`: `"true"` (default) or `"false"` (`"0"` / `"off"` also disable). Automatically falls back to `POST /api/v1/ask` on HTTP `405`, non-domain HTTP `404`, or non-SSE `200` responses (without double-requesting on domain `404` collection errors). |
 | `font-base-url` | `fontBaseUrl` | No | Optional `http:`/`https:` directory URL hosting `Vazirmatn-{Regular,Medium,SemiBold,Bold}.woff2`, registered via `FontFace` + `document.fonts.add()`. Cross-origin `.woff2` hosting requires `Access-Control-Allow-Origin` on the font server; otherwise the widget uses host `Vazirmatn` (if loaded) or `'Tahoma', system-ui, sans-serif`. |
 
 ### Security, CORS & Rate-Limit Behavior
@@ -148,6 +190,8 @@ DocSearch provides a standalone Custom Element (`<docsearch-widget>`) built via 
 - **Cross-origin `429 Retry-After`:** Because `Program.cs` does not expose `Retry-After` via `WithExposedHeaders("Retry-After")`, cross-origin browser `fetch` calls receive `null` for `Retry-After` on HTTP `429`. The widget handles this cleanly by showing the general Persian rate-limit notice (with no broken countdown), while same-origin BFF/reverse-proxy setups preserve the exact `Retry-After` seconds.
 
 ### Building & Local Cross-Origin Testing (`web/widget-demo.html`)
+
+`web/widget-demo.html` hosts `<docsearch-widget>` inside a deliberately conflicting stylesheet (serif fonts, dashed buttons, bright borders) with interactive **`روشن` / `تاریک` / `خودکار`** (`light` / `dark` / `auto`) theme buttons to verify Shadow DOM isolation, reactive theme switching, CORS, and live SSE streaming with Stop abort.
 
 ```powershell
 # 1. Build the single-file widget bundle (web/dist-widget/docsearch-widget.js)

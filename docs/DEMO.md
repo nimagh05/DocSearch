@@ -37,7 +37,21 @@ All questions below come directly from the frozen evaluation set (`eval/question
 
 ---
 
-## 3. Step-by-Step Degraded Mode Demo
+## 3. v2.0 UI Showcase Beats
+
+Add these quick UI beats (~2 minutes total) right after walking through the grounded regulation questions above to highlight the **DocSearch v2.0.0** platform upgrades:
+
+1. **Zero-FOUC Light / Dark / System Theme:** Toggle the theme switcher (`روشن` / `تاریک` / `سیستم`) in the header (or mobile drawer). Reload the page to demonstrate zero flash of unstyled content (`docsearch_theme` applied synchronously before React mounts).
+2. **Multi-File Batch PDF Upload:** Open `آیین‌نامه‌های دانشگاهی` and drop 2–3 PDFs simultaneously into the upload zone to show per-file upload progress and live status polling (`در صف پردازش` → `در حال پردازش` → `آماده`).
+3. **Live SSE Streaming & Stop Control (`POST /api/v1/ask/stream`):** Ask Question #2 or #4 on `/chat`. Point out immediate source retrieval (`در حال جستجو در اسناد...` → `در حال نوشتن پاسخ...`), incremental Markdown table/list streaming, and the **`توقف تولید`** (`AbortController`) button.
+4. **Inline `PdfPreviewDrawer` with Page Jump:** Click an inline citation chip (`[1]`) or **`مشاهده در سند`** on a `SourceCard` to open the side drawer directly at `#page=N` alongside the highlighted **`متن استنادشده`** snippet box, with fallback Download and Open in New Tab actions.
+5. **Multi-Turn Follow-Up Memory:** In the same conversation thread, ask a short elliptic follow-up (e.g. `برای کارشناسی ناپیوسته چطور؟` right after Question #4) to showcase conversation history windowing and contextualized query rewriting ([ADR 0012](adr/0012-multi-turn-conversation-context.md)).
+6. **Conversation Rename & Search:** Rename the thread inline via `PATCH /api/v1/conversations/{id}` and demonstrate server-side `?q=` search across collections and documents.
+7. **Admin Dashboard (`/admin`):** Sign in as `Admin` and open **`پنل مدیریت`** to show live health cards (`پایگاه داده`, `سرویس بردارسازی`, `سرویس استخراج متن`), system counts + active configuration (`مدل بردارسازی`, `ارائه‌دهنده چت`, `حالت OCR`), and the paginated Reindex jobs table (`شروع بازنمایه` polling every 2 s).
+
+---
+
+## 4. Step-by-Step Degraded Mode Demo
 
 Demonstrates that an upstream Chat LLM outage (e.g. Gemini quota/VPN loss) never breaks document search:
 
@@ -59,7 +73,7 @@ Demonstrates that an upstream Chat LLM outage (e.g. Gemini quota/VPN loss) never
 
 ---
 
-## 4. Defense-Day Fallback Plan
+## 5. Defense-Day Fallback Plan
 
 ### Pre-Flight Checklist (T - 30 Minutes)
 
