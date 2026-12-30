@@ -1,0 +1,50 @@
+name: Feature request
+description: Propose a new capability or enhancement for DocSearch
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please keep proposals aligned with DocSearch's scope (grounded Persian/multilingual document search). Major architectural changes require an ADR under `docs/adr/`.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What user need, limitation, or pain point does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior, API shape, or UI flow.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Affected layer
+      description: Which layer(s) would this change touch?
+      multiple: true
+      options:
+        - Domain / Application (.NET)
+        - Infrastructure / Persistence (.NET)
+        - API / Security (.NET)
+        - Web UI (React)
+        - Embeddable Widget
+        - Extractor / OCR (Python)
+        - Evaluation / Docs / CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Any alternative approaches or trade-offs you evaluated.
+    validations:
+      required: false
