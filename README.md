@@ -1,18 +1,65 @@
 # DocSearch
 
-[![CI](https://github.com/nimagh05/B.Sc.-Final-Project/actions/workflows/ci.yml/badge.svg)](https://github.com/nimagh05/B.Sc.-Final-Project/actions/workflows/ci.yml)
+**Persian Legal-Aware RAG & Semantic Document Search Platform**
 
-Persian RAG (Retrieval-Augmented Generation) document search web service. Users upload PDF documents (university regulations, guidelines, research papers) and ask natural-language questions in Persian or English; the system answers strictly from indexed documents with exact file name and page citations, refuses out-of-scope questions, and degrades gracefully to retrieval-only results when the chat LLM is unavailable.
+[![CI](https://github.com/nimagh05/DocSearch/actions/workflows/ci.yml/badge.svg)](https://github.com/nimagh05/DocSearch/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nimagh05/DocSearch?label=release)](https://github.com/nimagh05/DocSearch/releases/tag/v2.0.0)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white)
+![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Tailwind CSS v4](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?logo=tailwindcss&logoColor=white)
+![PostgreSQL + pgvector](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-336791?logo=postgresql&logoColor=white)
+![FastAPI + Tesseract](https://img.shields.io/badge/FastAPI-Tesseract%20OCR-009688?logo=fastapi&logoColor=white)
+
+DocSearch is a production-hardened Persian RAG (Retrieval-Augmented Generation) web service where users upload PDF documents (university regulations, guidelines, research papers) and ask natural-language questions in Persian or English. The platform answers strictly from indexed documents with exact file name and page citations, refuses out-of-scope questions, streams answers over SSE, and degrades gracefully to retrieval-only results when the chat LLM is unavailable.
+
+<div dir="rtl">
+
+> **خلاصه پروژه به فارسی**
+>
+> **عنوان پایان‌نامه کارشناسی:** طراحی و پیاده‌سازی موتور جستجوی معنایی و پرسش‌وپاسخ مستند روی اسناد سازمانی و آیین‌نامه‌های فارسی مبتنی بر معماری RAG  
+> **دانشگاه:** دانشگاه شهید مدنی آذربایجان · **استاد راهنما:** دکتر اسماعیل نورانی
+>
+> سامانه **DocSearch** یک سرویس تحت وب مبتنی بر معماری تمیز (`.NET 10`) و پایگاه داده `PostgreSQL + pgvector` است که اسناد PDF فارسی و انگلیسی (از جمله آیین‌نامه‌های دارای ساختار ماده/تبصره و اسناد اسکن‌شده یا دارای اختلال فونت CMap) را به‌صورت هوشمند پردازش و نمایه‌سازی می‌کند.
+>
+> **مهم‌ترین قابلیت‌های نسخه ۲.۰:** جستجوی ترکیبی فارسی + **OCR هوشمند انتخابی** (بازیابی MRR از `0.000` به `0.875` روی سند اسکن‌شده)، **استریمینگ زنده SSE** با قابلیت توقف، **حافظه چندنوبتی گفتگو** و بازنویسی پرسش وابسته به زمینه، **پیش‌نمایش داخلی PDF** با پرش مستقیم به صفحه استناد (`#page=N`)، بارگذاری دسته‌ای فایل‌ها، **داشبورد پایش مدیر سیستم (`/admin`)**، ویجت قابل تعبیه `<docsearch-widget>` نسخه ۲ و رابط کاربری مدرن راست‌به‌چپ با **Tailwind CSS v4**، **Radix UI** و **پوسته روشن/تاریک بدون پرش (Zero-FOUC)**.
+
+</div>
 
 ---
 
-## Highlights & Verified Evaluation Results
+## Visual Showcase (`v2.0.0`)
+
+| Dark Mode — Split-Screen Login (`1440×900`) | Light Mode — Collections Workspace (`1440×900`) |
+| :---: | :---: |
+| ![DocSearch v2.0 Dark Mode Login](docs/screenshots/01-login-dark.png) | ![DocSearch v2.0 Light Mode Collections](docs/screenshots/02-collections-light.png) |
+| **Dark Mode — Grounded Persian Streaming Answer (`1440×900`)** | **Light Mode — Inline PDF Preview Drawer (`#page=N`)** |
+| ![DocSearch v2.0 Dark Mode Streaming Chat with Citations](docs/screenshots/03-chat-streaming-dark.png) | ![DocSearch v2.0 Light Mode PDF Preview Drawer](docs/screenshots/04-chat-pdf-drawer-light.png) |
+| **Dark Mode — Admin Observability Dashboard (`1440×900`)** | **Dark Mode — Responsive Mobile RTL Chat (`390×844`)** |
+| ![DocSearch v2.0 Dark Mode Admin Dashboard](docs/screenshots/05-admin-dashboard-dark.png) | ![DocSearch v2.0 Mobile RTL Chat](docs/screenshots/06-chat-mobile-dark.png) |
+
+---
+
+## What's New in `v2.0.0`
+
+- **Modern RTL UI Foundation ([ADR 0015](docs/adr/0015-frontend-tailwind-v4-and-radix-ui.md)):** Rebuilt with **Tailwind CSS v4**, **Radix UI** primitives, and **Lucide** icons; logical RTL spacing (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`); zero-FOUC Light / Dark / System theme (`docsearch_theme`); deleted legacy 1,824-line `global.css`.
+- **Live SSE Streaming ([ADR 0013](docs/adr/0013-sse-streaming-protocol.md)):** Additive `POST /api/v1/ask/stream` (`meta`, `delta`, `done`, `error`) with unbuffered Nginx proxying (`proxy_buffering off`, `X-Accel-Buffering: no`), incremental Markdown rendering, Stop abort button, and RFC 7807 errors prior to stream start.
+- **Multi-Turn Conversation Memory & Query Rewriting ([ADR 0012](docs/adr/0012-multi-turn-conversation-context.md)):** Loads recent non-degraded turns and performs best-effort standalone query rewriting for elliptic follow-ups while keeping single-turn evaluation parity and `system.v1.txt` untouched.
+- **Inline `PdfPreviewDrawer` & Batch Upload:** Click any `[n]` citation to open the source PDF inline at `#page=N` (LRU cached, `%PDF-` magic-byte validated) beside the quoted snippet; drop multiple PDFs at once with per-file progress and status polling.
+- **Admin Observability Dashboard ([ADR 0014](docs/adr/0014-admin-observability-and-reindex-jobs-api.md)):** Dedicated `/admin` console displaying live dependency health cards, system stats, active config summary, and paginated Reindex jobs (`GET /api/v1/admin/stats`, `GET /api/v1/admin/reindex-jobs`).
+- **Embeddable Widget v2:** `<docsearch-widget>` Shadow DOM Web Component synced with v2 Light/Dark tokens, reactive `theme="light | dark | auto"`, and `stream="true | false"` SSE streaming with automatic fallback to `POST /api/v1/ask` ([Integration Guide](docs/INTEGRATION.md#5-embeddable-widget-docsearch-widget)).
+- **Quality & Security Hardening:** **614 passing automated tests** (`219` Application + `182` Infrastructure + `91` Api + `102` Web + `20` Extractor; `1` extractor test skipped when Tesseract is absent from host PATH), `0` vulnerable NuGet packages (`CentralPackageTransitivePinningEnabled=true`, `10.0.16` pins), multiline Markdown preservation in `CitationParser`, and loopback-default Compose port bindings (`BIND_HOST=127.0.0.1`).
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete `v2.0.0` release history.
+
+---
+
+## Core Highlights & Verified Thesis Evaluation
 
 - **Hybrid Persian Legal-Aware RAG:** Combines PyMuPDF extraction, header/footer cleaning, legal structure chunking (`فصل`, `ماده`, `تبصره`), PostgreSQL `pgvector` HNSW dense search (`bge-m3`, 1024 dims), PostgreSQL `simple` FTS, and canonical `ArticleKeys` matching fused via Reciprocal Rank Fusion (RRF).
 - **Selective OCR for Defective Persian PDFs:** Automatically detects image-only scans and CMap/ToUnicode font-corrupted documents (`Extraction:OcrMode=Defective`) and routes only defective documents/pages to Tesseract (`fas+eng`).
-- **Role-Based Access Control & Production Hardening:** ASP.NET Core Identity + JWT Bearer auth, per-collection ACLs (`Viewer`, `Editor`, `Owner`, plus global `Admin`), two-layer auth/ask/upload rate limiting (`429 Retry-After`), RFC 7807 `ProblemDetails`, strict CORS, and trusted proxy CIDR support.
-- **RTL React Web UI & Embeddable Widget:** Self-hosted `Vazirmatn` typography, `<bdi>` mixed-script isolation, upload progress with live ingestion polling, clickable `[n]` source citations, authenticated PDF download/viewing, `DegradedBanner` fallback, and a Shadow-DOM `<docsearch-widget>` Web Component ([Integration Guide](docs/INTEGRATION.md#5-embeddable-widget-docsearch-widget)).
-- **Empirical Thesis Benchmark (`docs/EVAL-RESULTS.md`):**
+- **Role-Based Access Control & Production Hardening:** ASP.NET Core Identity + JWT Bearer auth, SQL-enforced per-collection ACLs (`Viewer`, `Editor`, `Owner`, plus global `Admin`), two-layer auth/ask/upload rate limiting (`429 Retry-After`), RFC 7807 `ProblemDetails`, strict CORS, and trusted proxy CIDR support.
+- **Empirical Thesis Benchmark ([docs/EVAL-RESULTS.md](docs/EVAL-RESULTS.md)):**
   - Evaluated on `eval-dataset-v2.2` ($N=138$ unique questions across 14 digital PDFs + 8 Regime B scanned-twin evaluations).
   - **Stage 1 Retrieval:** Overall MRR `0.8500` (Vector-Only) / `0.7822` (Full System); on the 150 DPI scanned twin (`bein-almelali-scan.pdf`, $N=8$), Selective OCR recovered MRR from `0.000` to `0.875` (Recall@5 `100.0%`, `6/8` answered end-to-end vs `0/8` OCR-Off).
   - **Stage 2 End-to-End ($\tau = 0.55$):** Overall answer rate `88.4%`–`89.3%`, held-out Not-in-Docs False Acceptance Rate `0.0%` (`0/12`) for Vector and Full System, CMap digit-corruption errors on `heldout-CMap` reduced from `7/27` (`25.9%`) to `1/27` (`3.7%`), retrieval median latency `~200 ms`, end-to-end median latency `2.1–3.3 s`.
@@ -25,9 +72,12 @@ See [docs/EVAL-RESULTS.md](docs/EVAL-RESULTS.md) and the evaluation plots in [do
 
 ```mermaid
 flowchart TB
-    User["Browser / University Portal"] -->|HTTP :5173| Web["web Container (Nginx + React RTL SPA)"]
-    Web -->|"Static SPA & /fonts/Vazirmatn"| Static["web/dist"]
+    User["Browser / University Portal"] -->|"HTTP :5173 (Light/Dark RTL SPA)"| Web["web Container (Nginx + React 19 + Tailwind v4)"]
+    Portal["External University Page"] -->|"Shadow DOM + theme/stream"| Widget["docsearch-widget v2 (IIFE Web Component)"]
+    Widget -->|"POST /api/v1/ask/stream or /ask"| Web
+    Web -->|"Static SPA, /widget/ & /fonts/Vazirmatn"| Static["web/dist & dist-widget"]
     Web -->|"Proxy /api/* & /health/*"| Api["api Container (.NET 10 Web API :8080)"]
+    Web -->|"Unbuffered SSE /api/v1/ask/stream"| Api
 
     subgraph Ingestion["Async PDF Ingestion Pipeline"]
         Api -->|"1. Stream PDF + SHA-256"| Files["filedata Volume (/data/files)"]
@@ -38,14 +88,20 @@ flowchart TB
         Chunks -->|"6. Store Vectors & FTS"| Db[("db Container: PostgreSQL 16 + pgvector :5432")]
     end
 
-    subgraph Ask["Hybrid RAG /api/v1/ask Pipeline"]
-        Api -->|"ACL Filter (collection_id = ANY)"| Db
+    subgraph Ask["Hybrid RAG /api/v1/ask & /ask/stream Pipeline"]
+        Api -->|"ACL Filter + Multi-Turn History"| Db
+        Api -.->|"Best-Effort Query Rewrite"| Llm["Chat LLM (OpenAI-Compatible / Gemini)"]
         Api -->|"Query Embed (bge-m3)"| Ollama
         Db -->|"HNSW + FTS + ArticleKeys -> RRF"| Gate{"BestVectorScore >= 0.55 OR HasFtsHit?"}
         Gate -->|"No"| Refusal["notFound=true (Fixed Persian Refusal)"]
-        Gate -->|"Yes"| Llm["Chat LLM (OpenAI-Compatible / Gemini)"]
-        Llm -->|"OK"| Cited["Answer with Validated [n] Citations"]
+        Gate -->|"Yes"| Llm
+        Llm -->|"SSE meta / delta / done"| Cited["Validated [n] Citations + Inline PDF Drawer"]
         Llm -->|"Timeout / Outage"| Degraded["degraded=true (answer=null, Sources Returned)"]
+    end
+
+    subgraph Admin["Admin Observability"]
+        Api -->|"GET /admin/stats & /reindex-jobs"| Db
+        Api -->|"POST /admin/collections/:id/reindex"| Queue
     end
 ```
 
@@ -102,11 +158,11 @@ Invoke-WebRequest http://localhost:5173/health/live | Select-Object StatusCode, 
 Invoke-WebRequest http://localhost:5173/health/ready | Select-Object StatusCode, Content
 ```
 
-- **Web UI (RTL):** `http://localhost:5173` (Nginx serves the SPA and proxies `/api/` and `/health/` to `api:8080`)
+- **Web UI (RTL Light/Dark):** `http://localhost:5173` (Nginx serves the SPA, `/widget/docsearch-widget.js`, and proxies `/api/`, unbuffered `/api/v1/ask/stream`, and `/health/` to `api:8080`)
 - **API & Scalar Docs:** `http://localhost:5000/scalar/v1` (OpenAPI JSON at `http://localhost:5000/openapi/v1.json`)
 - **Stop containers (keeps `dbdata` and `filedata` volumes):**
   ```powershell
-  docker compose --profile "*" down
+  docker compose --profile full stop
   ```
 
 *(Deploying to a host without the .NET SDK? Generate an idempotent SQL script once on a dev machine with `dotnet ef migrations script --idempotent -p src/DocSearch.Infrastructure -s src/DocSearch.Api -o init.sql` and apply it via `Get-Content init.sql | docker compose exec -T db psql -U postgres -d docsearch`.)*
@@ -143,6 +199,7 @@ Settings follow ASP.NET Core configuration hierarchy (`appsettings.json`, enviro
 | Key / Env Var | Default | Notes |
 |---|---|---|
 | `COMPOSE_PROJECT_NAME` | `docsearch` | Prefix for Docker containers/volumes (`<name>_db`, `<name>_filedata`) |
+| `BIND_HOST` | `127.0.0.1` | Host interface binding for Compose `api` and `web` ports (loopback by default) |
 | `DB_PORT` / `API_PORT` / `WEB_PORT` / `EXTRACTOR_PORT` | `5432` / `5000` / `5173` / `8000` | Host port mappings |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `docsearch` / `postgres` / *(required)* | Postgres container credentials |
 | `ConnectionStrings__Default` | `Host=127.0.0.1;Port=5432;...` | Built automatically for Docker `api` (`Host=db`) and by `load-env.ps1` |
@@ -164,7 +221,7 @@ Settings follow ASP.NET Core configuration hierarchy (`appsettings.json`, enviro
 |---|---|---|---|
 | `Extraction:Provider` | `Sidecar` | `Sidecar` | Sidecar HTTP PDF extractor (`tools/extractor`) |
 | `Extraction:ExtractorBaseUrl` | `http://127.0.0.1:8000` | `http://extractor:8000` | Sidecar base URL |
-| `Extraction:OcrMode` | `null` (`Off`) | `Defective` | `Off` \| `Defective` \| `Always` (ADR 0009) |
+| `Extraction:OcrMode` | `null` (`Off`) | `Defective` | `Off` \| `Defective` \| `Always` ([ADR 0009](docs/adr/0009-ocr-sidecar-and-modes.md)) |
 | `Extraction:OcrEnabled` | `false` | — | Legacy bool; maps to `Defective` if `OcrMode` is `null` |
 | `Extraction:OcrDpi` | `300` | `300` | Render DPI (`72..600`) |
 | `Extraction:OcrBatchSize` | `5` | `5` | Pages per `/ocr` call (`1..50`) |
@@ -176,7 +233,7 @@ Settings follow ASP.NET Core configuration hierarchy (`appsettings.json`, enviro
 | Key | Default | Notes |
 |---|---|---|
 | `Ai:Embedding:Provider` | `Ollama` | `Ollama` \| `OpenAICompatible` \| `Fake` |
-| `Ai:Embedding:Model` | `bge-m3` | Stored per chunk; triggers reindex check when swapped (ADR 0007) |
+| `Ai:Embedding:Model` | `bge-m3` | Stored per chunk; triggers reindex check when swapped ([ADR 0007](docs/adr/0007-reindex-and-provider-swap.md)) |
 | `Ai:Embedding:Endpoint` | `http://127.0.0.1:11434` | Host `dotnet run` endpoint; Docker Compose sets `${DOCKER_EMBEDDING_ENDPOINT:-http://host.docker.internal:11434}` |
 | `Ai:Embedding:ApiKey` | `null` | Used only when `Provider=OpenAICompatible` |
 | `Ai:Embedding:Dimensions` | `1024` | Must match `vector(1024)` schema (`EmbeddingConstants.VectorDimensions`) |
@@ -190,7 +247,7 @@ Settings follow ASP.NET Core configuration hierarchy (`appsettings.json`, enviro
 | `Ai:Chat:ApiKey` | `null` | Set via `.env` or `dotnet user-secrets` |
 | `Ai:Chat:TimeoutSeconds` / `Temperature` / `MaxOutputTokens` | `60` / `0.1` / `1024` | Bounds: `1..300` s, `0..2.0`, `1..8192` tokens |
 
-### RAG & Chunking
+### RAG, Multi-Turn Memory & Chunking
 
 | Key | Default | Notes |
 |---|---|---|
@@ -199,24 +256,28 @@ Settings follow ASP.NET Core configuration hierarchy (`appsettings.json`, enviro
 | `Rag:MaxContextTokens` | `4000` | Prompt context token budget (`100..32000`) |
 | `Rag:UseHybrid` / `RrfK` | `true` / `60` | Hybrid HNSW + FTS + `ArticleKeys` via RRF (`1..1000`) |
 | `Rag:ReturnSourcesWhenNotFound` | `false` | Whether `notFound=true` omits or attaches nearest chunks |
-| `Rag:PromptVersion` / `Temperature` | `v1` / `0.1` | Loads `Prompts/system.v1.txt` |
+| `Rag:PromptVersion` | `v1` | Loads `Prompts/system.v1.txt` |
+| `Rag:MaxHistoryTurns` | `4` | Prior user/assistant turn pairs included when `conversationId` is set (`0..20`, [ADR 0012](docs/adr/0012-multi-turn-conversation-context.md)) |
+| `Rag:EnableQueryRewrite` | `true` | Best-effort standalone query rewriting for multi-turn retrieval |
+| `Rag:HistoryMaxCharsPerMessage` | `500` | Per-message truncation cap in history (`50..4000`) |
+| `Rag:QueryRewriteTimeoutSeconds` | `5` | Capped timeout for optional rewrite call (`1..30`) |
 | `Chunking:TargetTokens` / `MaxTokens` / `MinTokens` | `425` / `500` / `80` | `MinTokens < TargetTokens <= MaxTokens` |
 | `Chunking:OverlapRatio` / `RespectLegalStructure` | `0.15` / `true` | Same-section sentence overlap (`0..0.5`) |
 | `Chunking:IncludeSectionTitleInEmbedding` | `true` | Prepends section title to `EmbeddingText` |
-| `Chunking:PersianMultiplier` / `LatinMultiplier` / `SymbolsPerToken` | `1.45` / `2.25` / `12` | Calibrated P90 token estimator constants (ADR 0002 / 0003) |
+| `Chunking:PersianMultiplier` / `LatinMultiplier` / `SymbolsPerToken` | `1.45` / `2.25` / `12` | Calibrated P90 token estimator constants ([ADR 0002](docs/adr/0002-pdf-extractor-and-embedding-model.md) / [ADR 0003](docs/adr/0003-chunking-strategy-and-evaluation.md)) |
 
 ### Storage, Ingestion, Rate Limiting, CORS, Network & Diagnostics
 
 | Key | Default | Notes |
 |---|---|---|
-| `Storage:RootPath` / `MaxUploadMb` | `./data/files` / `50` | Docker sets `/data/files`; Kestrel allows +50 MB headroom (ADR 0006) |
+| `Storage:RootPath` / `MaxUploadMb` | `./data/files` / `50` | Docker sets `/data/files`; Kestrel allows +50 MB headroom ([ADR 0006](docs/adr/0006-two-layer-auth-rate-limiting-and-upload-headroom.md)) |
 | `Ingestion:MaxConcurrentDocuments` / `QueueCapacity` | `1` / `100` | Single-worker sequential ingestion protects 12 GB RAM CPU host |
 | `RateLimiting:Enabled` | `true` | Emits RFC 7807 `429 rate.limited` + `Retry-After` |
-| `RateLimiting:AuthPermitLimit` / `AuthIpPermitLimit` / `AuthWindowMinutes` | `10` / `100` / `1` | Per `IP:account` & global per-IP anti-spraying (ADR 0006) |
-| `RateLimiting:AskPermitLimit` / `AskWindowMinutes` | `30` / `1` | Per authenticated user |
+| `RateLimiting:AuthPermitLimit` / `AuthIpPermitLimit` / `AuthWindowMinutes` | `10` / `100` / `1` | Per `IP:account` & global per-IP anti-spraying ([ADR 0006](docs/adr/0006-two-layer-auth-rate-limiting-and-upload-headroom.md)) |
+| `RateLimiting:AskPermitLimit` / `AskWindowMinutes` | `30` / `1` | Per authenticated user (applies to `/ask` and `/ask/stream`) |
 | `RateLimiting:UploadPermitLimit` / `UploadWindowHours` | `20` / `1` | Per authenticated user |
 | `Cors:AllowedOrigins` | `["http://localhost:5173"]` | Strict allow-list (`AllowCredentials`); configurable via `Cors__AllowedOrigins__0` |
-| `Network:TrustedProxyCidrs` | `[]` | CIDR list (e.g. Docker bridge or Nginx IP) trusted for `X-Forwarded-For` / `X-Forwarded-Proto` (`ForwardLimit=1`, ADR 0006) |
+| `Network:TrustedProxyCidrs` | `[]` | CIDR list (e.g. Docker bridge or Nginx IP) trusted for `X-Forwarded-For` / `X-Forwarded-Proto` (`ForwardLimit=1`, [ADR 0006](docs/adr/0006-two-layer-auth-rate-limiting-and-upload-headroom.md)) |
 | `Docs:Enabled` | `true` | Exposes `/openapi/v1.json` and `/scalar/v1` |
 | `Diagnostics:EnableEvalEndpoints` / `ExposeTimings` | `false` / `false` | Enables `POST /api/v1/dev/retrieve` and `X-Timing-*` headers |
 
@@ -228,10 +289,10 @@ Base REST path: `/api/v1` (JWT Bearer required unless marked **Anonymous**; erro
 
 | Group | Method & Path | Auth / Role | Purpose & Status |
 |---|---|---|---|
-| **Auth** | `POST /api/v1/auth/register` | Anonymous | Self-registration (`201`, gated by `Auth:AllowSelfRegistration`) |
+| **Auth** | `POST /api/v1/auth/register` | Anonymous | Self-registration (`201`, accepts optional `displayName`; gated by `Auth:AllowSelfRegistration`) |
 | **Auth** | `POST /api/v1/auth/login` | Anonymous | Obtain JWT access token (`200`) |
-| **Auth** | `GET /api/v1/auth/me` | Authenticated | Current user id, email, global roles (`200`) |
-| **Collections** | `GET /api/v1/collections` | Authenticated | List readable collections (`?page=&pageSize=`, `200`) |
+| **Auth** | `GET /api/v1/auth/me` | Authenticated | Current user id, email, roles, and `displayName` (`200`) |
+| **Collections** | `GET /api/v1/collections` | Authenticated | List readable collections (`?page=&pageSize=&q=`, `200`) |
 | **Collections** | `POST /api/v1/collections` | Authenticated | Create collection (`201`, caller becomes `Owner`) |
 | **Collections** | `GET /api/v1/collections/{id}` | Viewer+ | Collection metadata & document count (`200` / `404`) |
 | **Collections** | `PUT /api/v1/collections/{id}` | Editor+ | Update collection name/description (`200`) |
@@ -240,18 +301,22 @@ Base REST path: `/api/v1` (JWT Bearer required unless marked **Anonymous**; erro
 | **Members** | `PUT /api/v1/collections/{id}/members` | Owner | Upsert member role (`Viewer` \| `Editor` \| `Owner`, `200`) |
 | **Members** | `DELETE /api/v1/collections/{id}/members/{userId}` | Owner | Remove non-owner member (`204`) |
 | **Documents** | `POST /api/v1/collections/{collectionId}/documents` | Editor+ | Multipart PDF upload (`%PDF-`, SHA-256 dedup, `202`) |
-| **Documents** | `GET /api/v1/collections/{collectionId}/documents` | Viewer+ | Paged document list (`?page=&pageSize=&status=`, `200`) |
+| **Documents** | `GET /api/v1/collections/{collectionId}/documents` | Viewer+ | Paged document list (`?page=&pageSize=&status=&q=`, `200`) |
 | **Documents** | `GET /api/v1/documents/{id}` | Viewer+ | Document detail (`ocrPages`, `chunkCount`, `errorMessage`, `200`) |
-| **Documents** | `GET /api/v1/documents/{id}/file` | Viewer+ | Download original PDF (`application/pdf`, `200`) |
+| **Documents** | `GET /api/v1/documents/{id}/file` | Viewer+ | Download or view PDF (`?inline=true` for inline preview, range enabled, `200`) |
 | **Documents** | `DELETE /api/v1/documents/{id}` | Editor+ | Delete document, chunks, and file (`204`) |
 | **Documents** | `POST /api/v1/documents/{id}/reprocess` | Editor+ | Re-enqueue document ingestion (`202` / `409`) |
-| **RAG** | `POST /api/v1/ask` | Authenticated | Ask over `1..20` readable collections (`200`; supports `notFound` & `degraded`) |
+| **RAG** | `POST /api/v1/ask` | Authenticated | Ask over `1..20` readable collections (`200`; supports multi-turn, `notFound` & `degraded`) |
+| **RAG** | `POST /api/v1/ask/stream` | Authenticated | Stream SSE (`meta`, `delta`, `done`, `error`; `200 text/event-stream`, [ADR 0013](docs/adr/0013-sse-streaming-protocol.md)) |
 | **RAG (Eval)** | `POST /api/v1/dev/retrieve` | Authenticated | Retrieval debug endpoint (`404` unless `Diagnostics:EnableEvalEndpoints=true`) |
 | **History** | `GET /api/v1/conversations` | Owner (User) | Paged user conversations (`200`) |
 | **History** | `GET /api/v1/conversations/{id}/messages` | Owner (User) | Messages with `sources`, `degraded`, `notFound` (`200`) |
+| **History** | `PATCH /api/v1/conversations/{id}` | Owner (User) | Rename conversation title (`1..100` chars, `200`) |
 | **History** | `DELETE /api/v1/conversations/{id}` | Owner (User) | Delete conversation (`204`) |
+| **Admin** | `GET /api/v1/admin/stats` | Admin | System counts & safe active configuration summary (`200`) |
+| **Admin** | `GET /api/v1/admin/reindex-jobs` | Admin | Paginated re-index job history (`?page=&pageSize=`, `200`) |
 | **Admin** | `POST /api/v1/admin/collections/{id}/reindex` | Admin | Start resumable collection re-index job (`202`) |
-| **Admin** | `GET /api/v1/admin/reindex-jobs/{jobId}` | Admin | Poll re-index progress (`200`) |
+| **Admin** | `GET /api/v1/admin/reindex-jobs/{jobId}` | Admin | Poll single re-index job progress (`200`) |
 | **Ops & Docs** | `GET /health/live` · `GET /health/ready` | Anonymous | Liveness (`200`) and DB/extractor/embedding readiness (`200` / `503`) |
 | **Ops & Docs** | `GET /openapi/v1.json` · `GET /scalar/v1` | Anonymous | OpenAPI spec & Scalar UI when `Docs:Enabled=true` |
 
@@ -272,6 +337,10 @@ Base REST path: `/api/v1` (JWT Bearer required unless marked **Anonymous**; erro
 | [0009](docs/adr/0009-ocr-sidecar-and-modes.md) | OCR Sidecar Architecture & Modes | Introduces `OcrMode` (`Off` \| `Defective` \| `Always`), document-wide CMap propagation, `OMP_THREAD_LIMIT=1`, and `tessdata_fast`. |
 | [0010](docs/adr/0010-evaluation-protocol.md) | Stage 1 Scientific Multi-Arm Evaluation Protocol | Locks Stage 1 arms, pre-registered Primary Endpoints 1 & 2, and anti-leakage `(tuned, dev)` plateau calibration. |
 | [0011](docs/adr/0011-stage2-evaluation-protocol.md) | Stage 2 End-to-End Evaluation Protocol | Defines two-phase `/ask` evaluation, deterministic prompt/chunk caching, offline threshold simulation, and citation audits. |
+| [0012](docs/adr/0012-multi-turn-conversation-context.md) | Multi-Turn Conversation Context & Query Rewriting | Adds non-degraded history windowing, citation-stripped assistant turns, and best-effort standalone query rewriting while preserving single-turn parity. |
+| [0013](docs/adr/0013-sse-streaming-protocol.md) | SSE Streaming Protocol (`POST /api/v1/ask/stream`) | Specifies `meta`/`delta`/`done`/`error` SSE framing, pre-stream RFC 7807 errors, pre-allocated conversation IDs, and unbuffered Nginx config. |
+| [0014](docs/adr/0014-admin-observability-and-reindex-jobs-api.md) | Admin Observability & Reindex Jobs API | Adds `GET /api/v1/admin/stats` and paginated `GET /api/v1/admin/reindex-jobs` preserving the chunk-level `reindex_jobs` schema. |
+| [0015](docs/adr/0015-frontend-tailwind-v4-and-radix-ui.md) | Frontend Foundation: Tailwind CSS v4, Radix UI & Theme System | Adopts Tailwind CSS v4, Radix UI, Lucide icons, cascade-layer migration, and zero-FOUC Light/Dark/System theming with widget isolation. |
 
 ---
 
@@ -337,7 +406,7 @@ dotnet test --no-build --filter "Category!=RequiresOllama"
 
 # Frontend typecheck, unit tests, and production bundles (SPA + embeddable widget)
 Set-Location web
-npx tsc --noEmit
+npm run typecheck
 npm test
 npm run build
 npm run build:widget
@@ -346,8 +415,11 @@ Set-Location ..
 
 ---
 
-## Documentation & License
+## Documentation, Governance & License
 
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Defense Demo Script & Fallback Plan:** [docs/DEMO.md](docs/DEMO.md)
 - **University Website Integration Guide:** [docs/INTEGRATION.md](docs/INTEGRATION.md)
 - **Evaluation Report & Figures:** [docs/EVAL-RESULTS.md](docs/EVAL-RESULTS.md)
