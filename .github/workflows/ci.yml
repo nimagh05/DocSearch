@@ -142,6 +142,9 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Build embeddable widget
+        run: npm run build:widget
+
   conformance:
     name: Conformance Suite
     runs-on: ubuntu-latest
@@ -176,7 +179,7 @@ jobs:
         run: pip install -r tools/extractor/requirements-dev.txt -r conformance/requirements.txt
 
       - name: Install dotnet-ef tool
-        run: dotnet tool install --global dotnet-ef --version 10.0.13
+        run: dotnet tool install --global dotnet-ef --version 10.0.16
 
       - name: Start PostgreSQL container
         run: |

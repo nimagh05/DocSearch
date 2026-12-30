@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a reproducible bug or unexpected behavior in DocSearch
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** paste `.env` contents, API keys, JWTs, or private/sensitive PDF text.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of DocSearch is affected?
+      options:
+        - Backend (.NET)
+        - Web UI (React)
+        - Widget
+        - Extractor (Python)
+        - Docker & Nginx
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: Clear and concise summary of what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, API request, or UI actions to reproduce the issue.
+      placeholder: |
+        1. Go to '...'
+        2. Upload or ask '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What you expected to happen and what actually happened (include HTTP status / RFC 7807 `code` if relevant).
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Runtime versions, OS, deployment mode, and browser.
+      placeholder: |
+        - DocSearch version/commit: v2.0.0
+        - OS: Windows 11 / Ubuntu 24.04
+        - Deployment: Docker Compose (--profile full) / Local dev
+        - Embedding/Chat providers: Ollama bge-m3 / OpenAICompatible / Fake
+        - OcrMode: Defective / Off / Always
+        - Browser (if UI/Widget):
+    validations:
+      required: true
