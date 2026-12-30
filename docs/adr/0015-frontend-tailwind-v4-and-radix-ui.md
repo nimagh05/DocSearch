@@ -2,7 +2,6 @@
 
 Date: 2026-12-29  
 Status: Accepted  
-References: `AGENTS.md` §1 (rules 6, 9, 11); `docs/CONVENTIONS.md` §6; `docsearch_v2_audit_and_upgrade_playbook.md` §2, §3.1, `V2-05`
 
 ---
 

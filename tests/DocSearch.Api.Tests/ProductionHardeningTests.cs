@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using DocSearch.Api.Tests.Fixtures;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -257,5 +258,73 @@ public sealed class ProductionHardeningTests(ApiTestFixture fixture)
         Assert.Equal("rate.limited", body.GetProperty("code").GetString());
         Assert.Equal(429, body.GetProperty("status").GetInt32());
         Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("traceId").GetString()));
+    }
+
+    [Fact]
+    public async Task Auth_RateLimit_EnforcesPerAccountLimit_ForChunkedRequestWithoutContentLength()
+    {
+        using var customFactory = fixture.CreateFactory(extraConfiguration: new Dictionary<string, string?>
+        {
+            ["RateLimiting:Enabled"] = "true",
+            ["RateLimiting:AuthPermitLimit"] = "3",
+            ["RateLimiting:AuthIpPermitLimit"] = "20",
+            ["RateLimiting:AuthWindowMinutes"] = "1"
+        });
+
+        using var client = customFactory.CreateAnonymousClient();
+
+        static HttpRequestMessage CreateChunkedLoginRequest(string email)
+        {
+            var json = JsonSerializer.Serialize(new { email, password = "InvalidPassword123!" });
+            var bytes = Encoding.UTF8.GetBytes(json);
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/login")
+            {
+                Content = new ChunkedJsonContent(bytes)
+            };
+            req.Headers.TransferEncodingChunked = true;
+            return req;
+        }
+
+        // First 3 chunked requests for account A are allowed (within AuthPermitLimit = 3)
+        for (var i = 0; i < 3; i++)
+        {
+            using var req = CreateChunkedLoginRequest("chunked_a@example.com");
+            Assert.Null(req.Content!.Headers.ContentLength);
+            var res = await client.SendAsync(req);
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, res.StatusCode);
+        }
+
+        // 4th chunked request for account A must be rate-limited by Layer 2 per-account limit
+        using var reqA4 = CreateChunkedLoginRequest("chunked_a@example.com");
+        var resA4 = await client.SendAsync(reqA4);
+        Assert.Equal(HttpStatusCode.TooManyRequests, resA4.StatusCode);
+        Assert.Equal("application/problem+json", resA4.Content.Headers.ContentType?.MediaType);
+
+        // Request for account B from the same IP must not be blocked, proving email was parsed from the chunked body
+        using var reqB1 = CreateChunkedLoginRequest("chunked_b@example.com");
+        var resB1 = await client.SendAsync(reqB1);
+        Assert.NotEqual(HttpStatusCode.TooManyRequests, resB1.StatusCode);
+    }
+
+    private sealed class ChunkedJsonContent : HttpContent
+    {
+        private readonly byte[] _payload;
+
+        public ChunkedJsonContent(byte[] payload)
+        {
+            _payload = payload;
+            Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            return stream.WriteAsync(_payload, 0, _payload.Length);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 }

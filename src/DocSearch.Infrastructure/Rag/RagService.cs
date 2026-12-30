@@ -874,6 +874,7 @@ public sealed partial class RagService : IRagService
         Stopwatch stopwatch,
         CancellationToken ct)
     {
+        var persisted = false;
         try
         {
             if (isNewConversation)
@@ -915,6 +916,7 @@ public sealed partial class RagService : IRagService
             await _dbContext.Messages.AddAsync(userMsg, ct).ConfigureAwait(false);
             await _dbContext.Messages.AddAsync(assistantMsg, ct).ConfigureAwait(false);
             await _dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+            persisted = true;
         }
         catch (NotFoundException)
         {
@@ -939,6 +941,7 @@ public sealed partial class RagService : IRagService
             result.Degraded,
             noAnswerReason);
 
-        return result with { ConversationId = effectiveConvId };
+        var returnedConversationId = (!persisted && isNewConversation) ? Guid.Empty : effectiveConvId;
+        return result with { ConversationId = returnedConversationId };
     }
 }

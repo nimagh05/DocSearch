@@ -70,7 +70,7 @@ To preserve benchmark comparability and thesis integrity, **do not modify** the 
 
 - `conformance/**`
 - `eval/questions.json` and `eval/pdfs/**`
-- `AGENTS.md` and `docs/SPEC-*.md`
+- `docs/SPEC-*.md`
 - `src/DocSearch.Application/Prompts/system.v1.txt`
 
 **Secrets & privacy rules:**

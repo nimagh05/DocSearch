@@ -196,7 +196,7 @@ public interface IIngestionService
     Task ProcessDocumentAsync(Guid documentId, CancellationToken ct);
 }
 
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Required by CONVENTIONS.md core contracts")]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain-standard queue naming for the ingestion pipeline")]
 public interface IIngestionQueue
 {
     ValueTask EnqueueAsync(Guid documentId, CancellationToken ct);
@@ -211,7 +211,7 @@ public interface IReindexService
     Task ProcessJobAsync(Guid jobId, CancellationToken ct);
 }
 
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Matches IIngestionQueue naming in CONVENTIONS.md")]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain-standard queue naming for the ingestion pipeline")]
 public interface IReindexQueue
 {
     ValueTask EnqueueAsync(Guid jobId, CancellationToken ct);

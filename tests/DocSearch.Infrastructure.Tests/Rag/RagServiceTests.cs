@@ -2121,6 +2121,26 @@ public sealed class RagServiceDegradedModeUnitTests
     }
 
     [Fact]
+    public async Task AskAsync_NewConversationPersistenceFailure_ReturnsAnswerWithEmptyConversationId()
+    {
+        // Arrange: detached AppDbContext throws on SaveChangesAsync (no configured provider)
+        await using var db = CreateDetachedDbContext();
+        var collectionId = Guid.NewGuid();
+        var service = CreateService(db, new CallCountingChatClient("پاسخ معتبر از سند [1]."), collectionId);
+        var request = new AskRequest("user1", "شرایط انصراف چیست؟", [collectionId], ConversationId: null, TopK: 5);
+
+        // Act
+        var result = await service.AskAsync(request, CancellationToken.None);
+
+        // Assert
+        Assert.False(result.Degraded);
+        Assert.False(result.NotFound);
+        Assert.Equal("پاسخ معتبر از سند [1].", result.Answer);
+        Assert.Single(result.Sources);
+        Assert.Equal(Guid.Empty, result.ConversationId);
+    }
+
+    [Fact]
     public void IsDegradedException_NestedAggregateAndInnerExceptionChains_ReturnsTrue()
     {
         var nestedAggregate = new AggregateException(

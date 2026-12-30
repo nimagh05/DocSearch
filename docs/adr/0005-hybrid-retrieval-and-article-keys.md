@@ -3,7 +3,7 @@
 Date: 2026-11-06  
 Status: Accepted  
 Amends: ADR 0003, ADR 0004  
-References: `docs/SPEC-PERSIAN-AND-RAG.md` §1, §6.1–§6.7; `docs/SPEC-DATA-AND-API.md` §4; `docs/TASKS.md` (T11)
+References: `docs/SPEC-PERSIAN-AND-RAG.md` §1, §6.1–§6.7; `docs/SPEC-DATA-AND-API.md` §4
 
 ---
 

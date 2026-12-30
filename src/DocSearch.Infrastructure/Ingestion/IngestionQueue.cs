@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 
 namespace DocSearch.Infrastructure.Ingestion;
 
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Required by CONVENTIONS.md core contracts")]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "Domain-standard queue naming for the ingestion pipeline")]
 public sealed class IngestionQueue : IIngestionQueue
 {
     private readonly Channel<Guid> _channel;

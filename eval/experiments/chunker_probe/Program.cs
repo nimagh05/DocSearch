@@ -752,7 +752,7 @@ public static class Program
         var cur = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(cur))
         {
-            if (File.Exists(Path.Combine(cur, "AGENTS.md")) || Directory.Exists(Path.Combine(cur, ".git")))
+            if (File.Exists(Path.Combine(cur, "DocSearch.slnx")) || Directory.Exists(Path.Combine(cur, ".git")))
             {
                 return cur;
             }

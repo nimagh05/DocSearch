@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using DocSearch.Application.Abstractions;
 using DocSearch.Application.Options;
@@ -144,6 +145,8 @@ public sealed partial class Retriever(
         return new RetrievalResult(fusedChunks, searchResult.BestVectorScore, hasFtsHit);
     }
 
+    private static readonly ConcurrentDictionary<int, Regex> _noteRegexCache = new();
+
     private static List<CandidateChunk> OrderRefCandidates(List<CandidateChunk> candidates, int? noteNumber)
     {
         if (candidates == null || candidates.Count == 0)
@@ -159,7 +162,12 @@ public sealed partial class Retriever(
                 .ToList();
         }
 
-        var noteRegex = new Regex($@"تبصره\s*{noteNumber.Value}(?![0-9])", RegexOptions.CultureInvariant);
+        var noteRegex = _noteRegexCache.GetOrAdd(
+            noteNumber.Value,
+            static n => new Regex(
+                $@"تبصره\s*{n}(?![0-9])",
+                RegexOptions.CultureInvariant | RegexOptions.Compiled,
+                TimeSpan.FromMilliseconds(200)));
 
         var noteMatches = new List<CandidateChunk>();
         var nonNoteMatches = new List<CandidateChunk>();

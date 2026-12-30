@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Token counter calibration script per docs/TASKS.md T01 & SPEC-PERSIAN-AND-RAG.md §4.
+Token counter calibration script per docs/SPEC-PERSIAN-AND-RAG.md §4.
 Measures real token counts from Ollama (prompt_eval_count) for >= 50 individual chunks.
 Calibrates heuristic multipliers for:
   - Persian-dominant text (persianRatio >= 0.5)

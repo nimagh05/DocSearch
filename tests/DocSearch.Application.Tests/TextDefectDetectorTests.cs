@@ -112,7 +112,7 @@ public sealed class TextDefectDetectorTests
         var current = new DirectoryInfo(startDir);
         while (current != null)
         {
-            if (File.Exists(Path.Combine(current.FullName, "AGENTS.md")))
+            if (File.Exists(Path.Combine(current.FullName, "DocSearch.slnx")))
             {
                 return current.FullName;
             }

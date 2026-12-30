@@ -2,7 +2,7 @@
 
 Date: 2026-11-12  
 Status: Accepted  
-References: `docs/SPEC-DATA-AND-API.md` §1.1, §1.3, §2.6; `docs/SPEC-PERSIAN-AND-RAG.md` §1.2; `docs/TASKS.md` (T15)
+References: `docs/SPEC-DATA-AND-API.md` §1.1, §1.3, §2.6; `docs/SPEC-PERSIAN-AND-RAG.md` §1.2
 
 ---
 

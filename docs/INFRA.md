@@ -1,6 +1,6 @@
 # INFRA — Docker, environment, CI, repo hygiene, run commands
 
-All ports/names are configurable through `.env` so that several copies of the project can run side by side (needed for the multi-agent bake-off, see `PARALLEL-BAKEOFF.md`).
+All ports and container names are configurable through .env so multiple isolated environments can run side by side.
 
 ---
 

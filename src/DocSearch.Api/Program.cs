@@ -531,16 +531,29 @@ app.Use(async (context, next) =>
         HttpMethods.IsPost(context.Request.Method))
     {
         context.Request.EnableBuffering();
-        if (context.Request.HasJsonContentType() && context.Request.ContentLength is > 0 and <= 4096)
+        if (context.Request.HasJsonContentType() &&
+            (context.Request.ContentLength is null or (> 0 and <= 4096)))
         {
             try
             {
-                using var reader = new StreamReader(context.Request.Body, Encoding.UTF8, leaveOpen: true);
-                var bodyText = await reader.ReadToEndAsync(context.RequestAborted);
-                context.Request.Body.Position = 0;
-                if (!string.IsNullOrWhiteSpace(bodyText))
+                const int maxBytes = 4096;
+                var buffer = new byte[maxBytes + 1];
+                var totalRead = 0;
+                while (totalRead < buffer.Length)
                 {
-                    using var doc = JsonDocument.Parse(bodyText);
+                    var read = await context.Request.Body.ReadAsync(
+                        buffer.AsMemory(totalRead, buffer.Length - totalRead),
+                        context.RequestAborted);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+                    totalRead += read;
+                }
+
+                if (totalRead is > 0 and <= maxBytes)
+                {
+                    using var doc = JsonDocument.Parse(buffer.AsMemory(0, totalRead));
                     if (doc.RootElement.TryGetProperty("email", out var emailProp))
                     {
                         var email = emailProp.GetString()?.Trim().ToLowerInvariant();
@@ -552,6 +565,10 @@ app.Use(async (context, next) =>
                 }
             }
             catch
+            {
+                // Ignore malformed JSON; MVC model binding will reject invalid payloads.
+            }
+            finally
             {
                 context.Request.Body.Position = 0;
             }

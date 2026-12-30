@@ -438,7 +438,7 @@ Retrieval median latency is ~200 ms across all configurations. Total latency is 
 During live execution:
 - **16 / 417 initial requests** (~3.8%; 7 in Phase A, 9 in Phase B, excluding cache hits and short-circuited `NoContext` queries) returned `degraded=true` on attempt 1. One instance was confirmed in API logs as a 60-second HTTP client timeout on `q037`; the remaining 15 first-attempt degraded responses are unclassified (not broken down by HTTP 429/5xx/timeout in saved logs).
 - In all 16 cases, automated retry in the evaluation harness recovered successfully on attempt 2 (**16 / 16 recovery**).
-- This finding highlights a production robustness gap: `RagService.cs` lacks client-side retry with backoff, directly exposing users to transient upstream timeouts in ~3.8% of requests.
+- This finding highlights a production robustness gap: `RagService.cs` lacks client-side retry with backoff, directly exposing users to transient upstream timeouts in ~3.8% of requests. *(Following Stage 2 evaluation, a basic 2-attempt client-side retry with a 200 ms delay was added to `RagService.cs` in `v2.0.0`, while upgrading to exponential backoff with jitter via `Microsoft.Extensions.Http.Resilience` / Polly remains future work.)*
 
 ---
 
@@ -472,7 +472,7 @@ During live execution:
 ### 11.1 Future Work
 
 1. **Configurable RRF Fusion Weights (ADR 0012):** Currently, Reciprocal Rank Fusion uses fixed equal weights ($w_{\text{vec}} = 1.0, w_{\text{fts}} = 1.0, k = 60$). Parameterizing weights via configuration (`Rag:RrfVectorWeight`, `Rag:RrfFtsWeight`) and re-tuning to favor dense vector ranking ($w_{\text{vec}} \approx 0.7, w_{\text{fts}} \approx 0.3$) warrants retrieval-only Stage 1 re-evaluation to test whether dense-weighted fusion mitigates the Stage 1 ranking drop while preserving FTS keyword matching for explicit regulation codes and article numbers.
-2. **Client-Side HTTP Resilience for LLM Calls:** Upstream Gemini API calls via OpenAI-compatible endpoints experienced a ~3.8% transient failure rate on initial attempts during live benchmarking (recovering on second attempt). Incorporating a standard resilience pipeline (`Microsoft.Extensions.Http.Resilience` or Polly with exponential backoff and jitter) directly into `RagService.cs` will prevent user-facing degraded responses.
+2. **Client-Side HTTP Resilience for LLM Calls:** Upstream Gemini API calls via OpenAI-compatible endpoints experienced a ~3.8% transient failure rate on initial attempts during live benchmarking (recovering on second attempt). Incorporating a standard resilience pipeline (`Microsoft.Extensions.Http.Resilience` or Polly with exponential backoff and jitter) directly into `RagService.cs` will prevent user-facing degraded responses. *(Following Stage 2 evaluation, a basic 2-attempt client-side retry with a 200 ms delay was added to `RagService.cs` in `v2.0.0`; upgrading to exponential backoff with jitter via `Microsoft.Extensions.Http.Resilience` / Polly remains future work.)*
 3. **Targeted Digit/Ligature Repair or Page-Level Quality-Gated OCR (Hypothesis):** Instead of replacing entire Persian documents when CMap corruption is detected (ADR 0009 §2), explore page-level quality gating or targeted numeric/ligature token repair from OCR while retaining clean text-layer prose.
 
 ### 11.2 Methodological Limitations

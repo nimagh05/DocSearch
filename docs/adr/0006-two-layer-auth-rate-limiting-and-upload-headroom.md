@@ -2,7 +2,7 @@
 
 Date: 2026-11-11  
 Status: Accepted  
-References: `docs/SPEC-DATA-AND-API.md` §2.7, §3; `docs/TASKS.md` (T14); `conformance/test_conformance.py` (`test_09`, `test_19`, `test_21`)
+References: `docs/SPEC-DATA-AND-API.md` §2.7, §3; `conformance/test_conformance.py` (`test_09`, `test_19`, `test_21`)
 
 ---
 
